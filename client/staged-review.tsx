@@ -64,10 +64,49 @@ export function StagedReview({
   const allChosen = everySelectable.length > 0 && everySelectable.every((name) => chosen.has(name));
   const repoLabel = staged.repo?.replace(/^[^/]+\//, "");
 
+  // Same name as a different bucket skill: choosing one overwrites the bucket's copy.
+  const clashing = staged.skills.filter((skill) => skill.bucketMatch === "different");
+  const overwriting = clashing.filter((skill) => chosen.has(skill.name));
+
   return (
     <View style={styles.card}>
       <Text style={styles.heading}>받은 스킬 {staged.skills.length}개 검토</Text>
       <Text style={styles.muted}>{staged.source}</Text>
+      {clashing.length ? (
+        <View
+          accessibilityRole="alert"
+          style={{
+            borderWidth: 1,
+            borderRadius: 8,
+            padding: 10,
+            gap: 6,
+            borderColor: overwriting.length ? styles.colors.statusDanger : styles.colors.statusWarning,
+            backgroundColor: styles.colors.surface2,
+          }}
+        >
+          <Text style={[overwriting.length ? styles.danger : styles.warning, { fontSize: 13, fontWeight: "600" as const }]}>
+            {overwriting.length
+              ? `⚠️ ${overwriting.length}개가 버킷의 기존 스킬을 덮어씁니다`
+              : `⚠️ 버킷에 같은 이름의 다른 스킬 ${clashing.length}개`}
+          </Text>
+          <Text style={styles.text}>
+            {clashing.map((skill) => `${chosen.has(skill.name) ? "☑" : "☐"} ${skill.name}`).join("   ")}
+          </Text>
+          <Text style={styles.muted}>
+            선택하면 버킷의 기존 내용이 이 버전으로 바뀌고, 그 스킬이 배포된 모든 곳에 바로 반영됩니다. 이전 내용은 Git 백업에만 남습니다.
+            전체 선택에는 포함되지 않으니, 덮어쓸 것만 아래에서 하나씩 고르세요.
+          </Text>
+          {overwriting.length ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="덮어쓰기 선택 모두 해제"
+              onPress={() => set(overwriting.map((skill) => skill.name), false)}
+            >
+              <Text style={[styles.text, { textDecorationLine: "underline" as const }]}>덮어쓰기 선택 모두 해제</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {repoLabel ? (
         <Text style={styles.text}>
           출처 그룹 🔗 {repoLabel}
@@ -177,7 +216,7 @@ function summary(counts: { add: number; link: number; replace: number }): string
   const parts = [
     counts.add ? `${counts.add}개 담기` : "",
     counts.link ? `${counts.link}개 출처 연결` : "",
-    counts.replace ? `${counts.replace}개 교체` : "",
+    counts.replace ? `⚠️ ${counts.replace}개 덮어쓰기` : "",
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "선택한 스킬 없음";
 }
