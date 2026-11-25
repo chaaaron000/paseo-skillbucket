@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
+  bucketAttention,
   bucketCreate,
   bucketInfo,
   deployApply,
@@ -40,7 +41,7 @@ import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
 import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
-import { applyScope, collect, loadMatrix, planScope, toggleDeploy } from "./service.ts";
+import { applyScope, attention, collect, loadMatrix, planScope, toggleDeploy } from "./service.ts";
 
 async function info() {
   return {
@@ -53,6 +54,8 @@ async function info() {
 
 export function registerRpcs(server: PluginServerContext): void {
   server.handle(bucketInfo, info);
+
+  server.handle(bucketAttention, () => attention());
 
   server.handle(bucketCreate, async () => {
     await createBucket();

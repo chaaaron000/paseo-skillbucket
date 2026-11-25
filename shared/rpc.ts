@@ -341,3 +341,10 @@ export const updatesApply = defineRpc({
   input: z.object({ items: z.array(z.object({ stageId: z.string(), name: z.string() })).min(1) }),
   output: z.object({ results: z.array(commitResultSchema) }),
 });
+
+/** What needs the user's attention in the global scope, for the sidebar badge. */
+export const bucketAttention = defineRpc({
+  name: "skillbucket.bucket.attention",
+  input: z.object({}),
+  output: z.object({ inbox: z.number(), pending: z.number() }),
+});

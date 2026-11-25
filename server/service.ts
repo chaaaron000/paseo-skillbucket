@@ -162,6 +162,15 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
   };
 }
 
+/** Global inbox size and pending disk actions, for the sidebar badge. */
+export async function attention(): Promise<{ inbox: number; pending: number }> {
+  if (!bucketExists()) return { inbox: 0, pending: 0 };
+  const scanned = await scanScope(await resolveScope({ kind: "global" }), true);
+  const { actions } = planFor(scanned);
+  const { inbox } = await buildInbox(scanned);
+  return { inbox: inbox.filter((item) => item.bucketMatch !== "same").length, pending: actions.length };
+}
+
 /** Plans over every deployable target, whether or not the screen shows advanced ones. */
 export async function planScope(scope: RpcScope, idRoot?: string) {
   const scanned = await scanScope(await resolveScope(scope, idRoot), true);
