@@ -1,0 +1,176 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const scopeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("global") }),
+  z.object({ kind: z.literal("project"), root: z.string().min(1) }),
+]);
+export type Scope = z.infer<typeof scopeSchema>;
+
+/** What is on disk at `<target>/<name>`. */
+export const ENTRY_KINDS = ["none", "link-bucket", "link-foreign", "link-broken", "dir"] as const;
+export type EntryKind = (typeof ENTRY_KINDS)[number];
+
+/**
+ * deployed: wanted and linked to the bucket. off: not wanted, nothing there.
+ * missing: wanted, nothing there. broken: a link whose target is gone.
+ * leftover: a bucket link that is no longer wanted. foreign: something the bucket does not own.
+ */
+export const CELL_STATES = ["deployed", "off", "missing", "broken", "leftover", "foreign"] as const;
+export type CellState = (typeof CELL_STATES)[number];
+
+const entrySchema = z.object({
+  kind: z.enum(ENTRY_KINDS),
+  path: z.string(),
+  linkTarget: z.string().optional(),
+});
+export type EntryData = z.infer<typeof entrySchema>;
+
+const cellSchema = z.object({
+  targetId: z.string(),
+  state: z.enum(CELL_STATES),
+  desired: z.boolean(),
+  /** The skill's own declaration asks for this cell (as opposed to only a group). */
+  direct: z.boolean(),
+  /** Groups that ask for this cell. */
+  viaGroups: z.array(z.string()),
+  entry: entrySchema,
+});
+export type CellData = z.infer<typeof cellSchema>;
+
+const rowSchema = z.object({
+  skill: z.string(),
+  inBucket: z.boolean(),
+  description: z.string().optional(),
+  cells: z.array(cellSchema),
+  /** Harnesses that read this skill through a deployed cell. */
+  harnesses: z.array(z.string()),
+  /** Harnesses that read it from more than one deployed cell. */
+  duplicateHarnesses: z.array(z.string()),
+});
+export type RowData = z.infer<typeof rowSchema>;
+
+const targetViewSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  absPath: z.string(),
+  harnesses: z.array(z.string()),
+  exists: z.boolean(),
+});
+export type TargetView = z.infer<typeof targetViewSchema>;
+
+/** One skill found outside the bucket, with every place in this scope that shows it. */
+const inboxItemSchema = z.object({
+  name: z.string(),
+  /** Where the content really lives; locations that resolve here are grouped. */
+  source: z.string(),
+  locations: z.array(z.object({ targetId: z.string(), path: z.string(), kind: z.enum(["link-foreign", "dir"]) })),
+  /** Compared with the bucket's skill of the same name. */
+  bucketMatch: z.enum(["none", "same", "different"]),
+});
+export type InboxItem = z.infer<typeof inboxItemSchema>;
+
+const externalSchema = z.object({ name: z.string(), targetId: z.string(), owner: z.string() });
+
+const matrixSchema = z.object({
+  scope: scopeSchema,
+  /** Absolute folder relative target paths resolve against. */
+  base: z.string(),
+  targets: z.array(targetViewSchema),
+  rows: z.array(rowSchema),
+  inbox: z.array(inboxItemSchema),
+  external: z.array(externalSchema),
+  scannedAt: z.string(),
+});
+export type MatrixData = z.infer<typeof matrixSchema>;
+
+const actionSchema = z.object({
+  kind: z.enum(["create-link", "remove-link"]),
+  skill: z.string(),
+  targetId: z.string(),
+  path: z.string(),
+});
+export type ActionData = z.infer<typeof actionSchema>;
+
+const conflictSchema = z.object({
+  skill: z.string(),
+  targetId: z.string(),
+  path: z.string(),
+  reason: z.enum(["occupied", "not-in-bucket", "broken-foreign"]),
+});
+export type ConflictData = z.infer<typeof conflictSchema>;
+
+const bucketInfoSchema = z.object({
+  root: z.string(),
+  exists: z.boolean(),
+  skills: z.number(),
+  groups: z.number(),
+});
+export type BucketInfo = z.infer<typeof bucketInfoSchema>;
+
+export const bucketInfo = defineRpc({
+  name: "skillbucket.bucket.info",
+  input: z.object({}),
+  output: bucketInfoSchema,
+});
+
+export const bucketCreate = defineRpc({
+  name: "skillbucket.bucket.create",
+  input: z.object({}),
+  output: bucketInfoSchema,
+});
+
+export const scopesList = defineRpc({
+  name: "skillbucket.scopes.list",
+  input: z.object({}),
+  output: z.object({
+    projects: z.array(z.object({ root: z.string(), name: z.string(), projectId: z.string() })),
+  }),
+});
+
+export const matrixLoad = defineRpc({
+  name: "skillbucket.matrix.load",
+  input: z.object({ scope: scopeSchema, advanced: z.boolean().optional() }),
+  output: matrixSchema,
+});
+
+export const deployToggle = defineRpc({
+  name: "skillbucket.deploy.toggle",
+  input: z.object({ scope: scopeSchema, skill: z.string(), targetId: z.string(), on: z.boolean() }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+export const deployPlan = defineRpc({
+  name: "skillbucket.deploy.plan",
+  input: z.object({ scope: scopeSchema, advanced: z.boolean().optional() }),
+  output: z.object({ actions: z.array(actionSchema), conflicts: z.array(conflictSchema) }),
+});
+
+export const deployApply = defineRpc({
+  name: "skillbucket.deploy.apply",
+  input: z.object({ scope: scopeSchema, advanced: z.boolean().optional() }),
+  output: z.object({
+    results: z.array(z.object({ action: actionSchema, ok: z.boolean(), error: z.string().optional() })),
+    matrix: matrixSchema,
+  }),
+});
+
+export const inboxCollect = defineRpc({
+  name: "skillbucket.inbox.collect",
+  input: z.object({
+    scope: scopeSchema,
+    items: z.array(z.object({ targetId: z.string(), name: z.string() })).min(1),
+    /** Also replace each original with a link to the bucket. */
+    adopt: z.boolean(),
+  }),
+  output: z.object({
+    results: z.array(
+      z.object({
+        name: z.string(),
+        targetId: z.string(),
+        status: z.enum(["imported", "already-in-bucket", "conflict", "adopted", "error"]),
+        message: z.string().optional(),
+      }),
+    ),
+  }),
+});

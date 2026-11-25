@@ -1,0 +1,140 @@
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { parse, stringify } from "smol-toml";
+import { bucketRoot, bucketSkillDir, bucketSkillsDir, isValidSkillId } from "./paths.ts";
+
+/** One `[[deploy]]` entry: a skill or a group, to target paths of its scope. */
+export interface DeployEntry {
+  skill?: string;
+  group?: string;
+  targets: string[];
+}
+
+export interface DeployFile {
+  project?: { id: string; display?: string };
+  deploy: DeployEntry[];
+}
+
+export interface SkillMeta {
+  hash?: string;
+  source?: string;
+  ref?: string;
+  commit?: string;
+  importedFrom?: string;
+  importedAt?: string;
+}
+
+const GITIGNORE = "# Machine-specific state of Skill Bucket\n.local/\n";
+
+export function bucketExists(): boolean {
+  return existsSync(bucketSkillsDir());
+}
+
+export async function createBucket(): Promise<void> {
+  const root = bucketRoot();
+  await mkdir(path.join(root, "skills"), { recursive: true });
+  await mkdir(path.join(root, "projects"), { recursive: true });
+  if (!existsSync(path.join(root, ".gitignore"))) await writeFile(path.join(root, ".gitignore"), GITIGNORE);
+}
+
+export async function listBucketSkills(): Promise<string[]> {
+  if (!bucketExists()) return [];
+  const entries = await readdir(bucketSkillsDir(), { withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isDirectory() && isValidSkillId(entry.name))
+    .filter((entry) => existsSync(path.join(bucketSkillsDir(), entry.name, "SKILL.md")))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/** The frontmatter `description`, for display only. */
+export async function readDescription(skill: string): Promise<string | undefined> {
+  try {
+    const text = await readFile(path.join(bucketSkillDir(skill), "SKILL.md"), "utf8");
+    const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+    const line = front?.split(/\r?\n/).find((value) => value.startsWith("description:"));
+    return line?.slice("description:".length).trim().replace(/^["']|["']$/g, "") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readToml(file: string): Promise<Record<string, unknown>> {
+  if (!existsSync(file)) return {};
+  try {
+    return parse(await readFile(file, "utf8")) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error(`${file} is not valid TOML: ${(error as Error).message}`);
+  }
+}
+
+/** Writes through a temporary file so a crash never leaves half a file. */
+async function writeToml(file: string, value: Record<string, unknown>): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  await writeFile(temp, `${stringify(value)}\n`);
+  await rename(temp, file);
+}
+
+// ---- Deployment declarations -------------------------------------------------------------
+
+export function globalDeployFile(): string {
+  return path.join(bucketRoot(), "global.toml");
+}
+
+export function projectDeployFile(projectId: string): string {
+  return path.join(bucketRoot(), "projects", `${projectId.replace(/[^A-Za-z0-9._-]/g, "__")}.toml`);
+}
+
+export async function readDeployFile(file: string): Promise<DeployFile> {
+  const data = await readToml(file);
+  const deploy = Array.isArray(data.deploy) ? data.deploy : [];
+  const project = data.project as DeployFile["project"] | undefined;
+  return {
+    project: project ? { id: String(project.id), display: project.display } : undefined,
+    deploy: deploy.map((entry: Record<string, unknown>) => ({
+      skill: typeof entry.skill === "string" ? entry.skill : undefined,
+      group: typeof entry.group === "string" ? entry.group : undefined,
+      targets: Array.isArray(entry.targets) ? entry.targets.map(String) : [],
+    })),
+  };
+}
+
+export async function writeDeployFile(file: string, value: DeployFile): Promise<void> {
+  const out: Record<string, unknown> = {};
+  if (value.project) out.project = { ...value.project };
+  out.deploy = value.deploy
+    .filter((entry) => entry.targets.length > 0)
+    .map((entry) => ({
+      ...(entry.skill ? { skill: entry.skill } : {}),
+      ...(entry.group ? { group: entry.group } : {}),
+      targets: entry.targets,
+    }));
+  await writeToml(file, out);
+}
+
+// ---- Groups and skill metadata ------------------------------------------------------------
+
+export async function readGroups(): Promise<Record<string, string[]>> {
+  const data = await readToml(path.join(bucketRoot(), "groups.toml"));
+  const groups = (data.groups ?? {}) as Record<string, { skills?: unknown }>;
+  const out: Record<string, string[]> = {};
+  for (const [name, group] of Object.entries(groups)) {
+    out[name] = Array.isArray(group.skills) ? group.skills.map(String) : [];
+  }
+  return out;
+}
+
+export async function readSkillMeta(): Promise<Record<string, SkillMeta>> {
+  const data = await readToml(path.join(bucketRoot(), "bucket.toml"));
+  return JSON.parse(JSON.stringify(data.skills ?? {})) as Record<string, SkillMeta>;
+}
+
+export async function recordSkillMeta(skill: string, meta: SkillMeta): Promise<void> {
+  const file = path.join(bucketRoot(), "bucket.toml");
+  const data = await readToml(file);
+  const skills = { ...((data.skills ?? {}) as Record<string, SkillMeta>) };
+  skills[skill] = { ...skills[skill], ...meta };
+  await writeToml(file, { ...data, skills });
+}

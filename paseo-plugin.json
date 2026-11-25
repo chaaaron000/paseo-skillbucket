@@ -1,0 +1,9 @@
+{
+  "id": "paseo-skillbucket",
+  "name": "Skill Bucket",
+  "description": "Collect agent skills in one bucket and deploy them to global or project skill folders",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}

@@ -1,0 +1,109 @@
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+
+// The service reads these on every call, so they only need setting before the first one.
+const scratch = await mkdtemp(path.join(tmpdir(), "skillbucket-service-"));
+process.env.SKILLBUCKET_HOME = path.join(scratch, "home");
+process.env.SKILLBUCKET_DIR = path.join(scratch, "bucket");
+
+const { createBucket } = await import("../server/bucket.ts");
+const { inspectEntry } = await import("../server/links.ts");
+const { applyScope, collect, loadMatrix, toggleDeploy } = await import("../server/service.ts");
+
+const home = process.env.SKILLBUCKET_HOME;
+const bucket = process.env.SKILLBUCKET_DIR;
+const global = { kind: "global" as const };
+
+before(async () => {
+  await mkdir(home, { recursive: true });
+  await createBucket();
+});
+after(async () => {
+  await rm(scratch, { recursive: true, force: true });
+});
+
+async function writeSkill(dir: string, body: string) {
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "SKILL.md"), `---\nname: x\ndescription: ${body}\n---\n${body}\n`);
+}
+
+test("collect and adopt a hand-installed skill, then undeploy it without touching the bucket", async () => {
+  const original = path.join(home, ".claude", "skills", "hand-made");
+  await writeSkill(original, "made by hand");
+  await writeSkill(path.join(home, ".agents", "skills", "paseo"), "owned by Paseo");
+
+  let matrix = await loadMatrix(global);
+  assert.deepEqual(matrix.inbox.map((item) => item.name), ["hand-made"]);
+  assert.deepEqual(matrix.external.map((item) => item.name), ["paseo"]);
+  assert.equal(matrix.rows.find((row) => row.skill === "hand-made")?.cells[0].state, "foreign");
+
+  const [result] = await collect(global, [{ targetId: "g-claude", name: "hand-made" }], true);
+  assert.equal(result.status, "adopted", result.message);
+  assert.equal((await inspectEntry(original, path.join(bucket, "skills"))).kind, "link-bucket");
+  const backups = await readdir(path.join(bucket, ".local", "adopted-backup"));
+  assert.equal(backups.length, 1);
+
+  matrix = await loadMatrix(global);
+  const row = matrix.rows.find((value) => value.skill === "hand-made")!;
+  assert.equal(row.inBucket, true);
+  assert.equal(row.description, "made by hand");
+  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "off", "off"]);
+  assert.deepEqual(row.harnesses, ["claude", "opencode"]);
+  assert.equal(matrix.inbox.length, 0);
+
+  await toggleDeploy(global, "hand-made", "g-claude", false);
+  await toggleDeploy(global, "hand-made", "g-agents", true);
+  const results = await applyScope(global);
+  assert.ok(results.every((value) => value.ok), JSON.stringify(results));
+  assert.equal(existsSync(original), false);
+  assert.equal((await inspectEntry(path.join(home, ".agents", "skills", "hand-made"), path.join(bucket, "skills"))).kind, "link-bucket");
+  assert.match(await readFile(path.join(bucket, "skills", "hand-made", "SKILL.md"), "utf8"), /made by hand/);
+  assert.match(await readFile(path.join(bucket, "global.toml"), "utf8"), /\.agents\/skills/);
+});
+
+test("a same-named but different skill is a conflict, not an overwrite", async () => {
+  await writeSkill(path.join(home, ".config", "opencode", "skills", "hand-made"), "a different one");
+  const [result] = await collect(global, [{ targetId: "g-opencode", name: "hand-made" }], false);
+  assert.equal(result.status, "conflict");
+  assert.match(await readFile(path.join(bucket, "skills", "hand-made", "SKILL.md"), "utf8"), /made by hand/);
+});
+
+test("one source shown in several folders is one inbox item; adopting replaces every place", async () => {
+  const { createLink } = await import("../server/links.ts");
+  const managerCopy = path.join(scratch, "other-manager", "skills", "shared-one");
+  await writeSkill(managerCopy, "kept by another manager");
+  await createLink(managerCopy, path.join(home, ".claude", "skills", "shared-one"));
+  await createLink(managerCopy, path.join(home, ".copilot", "skills", "shared-one"));
+
+  const matrix = await loadMatrix(global, true);
+  const item = matrix.inbox.find((value) => value.name === "shared-one")!;
+  assert.equal(item.locations.length, 2);
+
+  const results = await collect(global, item.locations.map(({ targetId }) => ({ targetId, name: "shared-one" })), true);
+  assert.deepEqual(results.map((value) => value.status), ["adopted", "adopted"], JSON.stringify(results));
+  for (const folder of [".claude", ".copilot"]) {
+    const entry = await inspectEntry(path.join(home, folder, "skills", "shared-one"), path.join(bucket, "skills"));
+    assert.equal(entry.kind, "link-bucket");
+  }
+  // The other manager's copy is untouched: only links to it were replaced.
+  assert.match(await readFile(path.join(managerCopy, "SKILL.md"), "utf8"), /kept by another manager/);
+});
+
+test("a real folder that other links point at is adopted after those links", async () => {
+  const { createLink } = await import("../server/links.ts");
+  const realOne = path.join(home, ".agents", "skills", "root-one");
+  await writeSkill(realOne, "real folder");
+  await createLink(realOne, path.join(home, ".claude", "skills", "root-one"));
+
+  const item = (await loadMatrix(global)).inbox.find((value) => value.name === "root-one")!;
+  assert.equal(item.locations.length, 2);
+  // Real folder listed first on purpose: collect must still handle the link before moving it.
+  const ordered = [...item.locations].sort((a) => (a.kind === "dir" ? -1 : 1));
+  const results = await collect(global, ordered.map(({ targetId }) => ({ targetId, name: "root-one" })), true);
+  assert.ok(results.every((value) => value.status === "adopted"), JSON.stringify(results));
+  assert.equal((await inspectEntry(realOne, path.join(bucket, "skills"))).kind, "link-bucket");
+});
