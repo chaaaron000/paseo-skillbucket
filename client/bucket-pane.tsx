@@ -247,9 +247,10 @@ function SkillNode({
 }
 
 /**
- * Skills found outside the bucket. New ones can be collected or adopted. Ones the bucket already
- * holds unchanged need no collecting; they are still deployed through another tool's links, so
- * the only thing left is to adopt them (replace those links with bucket links).
+ * Skills found outside the bucket, as two steps in one direction: the inbox holds skills the
+ * bucket does not have yet, and collecting copies them in. Collected skills move on to pending
+ * adoption, where their original places are still another tool's; adopting turns those places
+ * into bucket links.
  */
 function InboxSection({
   styles,
@@ -273,15 +274,17 @@ function InboxSection({
         <View style={[styles.card, { padding: 8, gap: 6 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="수신함 펼치기" onPress={() => setOpen(!open)}>
             <Text style={styles.text}>
-              {open ? "▾" : "▸"} 📥 수신함 <Text style={styles.muted}>· 버킷에 없는 스킬 {fresh.length}개</Text>
+              {open ? "▾" : "▸"} 📥 ① 수신함 <Text style={styles.muted}>· 버킷에 없는 스킬 {fresh.length}개</Text>
               {clashing.length ? <Text style={styles.warning}> · 이름 충돌 {clashing.length}개</Text> : null}
             </Text>
           </Pressable>
           {fresh.length ? (
-            <View style={styles.row}>
-              <Button styles={styles} label={`모두 담기 (${fresh.length})`} onPress={() => onCollect(fresh, "copy")} />
-              <Button styles={styles} primary label="모두 인수…" onPress={() => onCollect(fresh, "adopt")} />
-            </View>
+            <>
+              <Text style={styles.muted}>담으면 버킷에 복사되고 ② 인수 대기로 넘어갑니다. 원래 자리는 그대로입니다.</Text>
+              <View style={styles.row}>
+                <Button styles={styles} primary label={`모두 담기 (${fresh.length})`} onPress={() => onCollect(fresh, "copy")} />
+              </View>
+            </>
           ) : null}
           {open
             ? [...fresh, ...clashing].map((item) => (
@@ -295,12 +298,7 @@ function InboxSection({
                       {scopesOf(item)} · {item.locations.length}곳 · {item.source}
                     </Text>
                   </View>
-                  {item.bucketMatch === "none" ? (
-                    <>
-                      <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} />
-                      <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} />
-                    </>
-                  ) : null}
+                  {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}
                 </View>
               ))
             : null}
@@ -311,7 +309,7 @@ function InboxSection({
         <View style={[styles.card, { padding: 8, gap: 6 }]}>
           <Pressable accessibilityRole="button" accessibilityLabel="인수 대기 목록 펼치기" onPress={() => setOpenHeld(!openHeld)}>
             <Text style={styles.text}>
-              {openHeld ? "▾" : "▸"} 🔁 인수 대기 <Text style={styles.muted}>· 버킷에 담김 {held.length}개</Text>
+              {openHeld ? "▾" : "▸"} 🔁 ② 인수 대기 <Text style={styles.muted}>· 버킷에 담김 {held.length}개</Text>
             </Text>
           </Pressable>
           <Text style={styles.muted}>
