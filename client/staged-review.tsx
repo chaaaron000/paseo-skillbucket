@@ -60,6 +60,8 @@ export function StagedReview({
     }
     onChange(next);
   };
+  const everySelectable = staged.skills.filter((skill) => skill.bucketMatch !== "different").map((skill) => skill.name);
+  const allChosen = everySelectable.length > 0 && everySelectable.every((name) => chosen.has(name));
   const repoLabel = staged.repo?.replace(/^[^/]+\//, "");
 
   return (
@@ -83,6 +85,28 @@ export function StagedReview({
           value={group}
           onChangeText={onGroupChange}
         />
+      </View>
+
+      {/* Whole download at once. Skills whose name the bucket uses for other content stay out:
+          choosing one replaces the bucket's copy, so that remains a deliberate, single choice. */}
+      <View style={[styles.row, { justifyContent: "space-between" as const }]}>
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: allChosen }}
+          accessibilityLabel="전체 선택"
+          style={styles.row}
+          onPress={() => onChange(allChosen ? new Set() : new Set(everySelectable))}
+        >
+          <Text style={styles.text}>{allChosen ? "☑" : chosen.size ? "◩" : "☐"}</Text>
+          <Text style={styles.text}>
+            전체 선택 <Text style={styles.muted}>· {chosen.size}/{staged.skills.length}</Text>
+          </Text>
+        </Pressable>
+        {folders.size > 1 ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="모든 폴더 펼치기" onPress={() => setOpen(open.size === folders.size ? new Set() : new Set(folders.keys()))}>
+            <Text style={styles.muted}>{open.size === folders.size ? "모두 접기" : "모두 펼치기"}</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       {[...folders.entries()].map(([folder, skills]) => {
