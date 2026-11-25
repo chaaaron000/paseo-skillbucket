@@ -334,3 +334,29 @@ test("folders without a SKILL.md are not skills and never reach the inbox", asyn
   assert.ok(!inbox.some((item) => item.name === "my-skill-workspace"));
   assert.ok(!(await loadMatrix(global)).rows.some((row) => row.skill === "my-skill-workspace"));
 });
+
+test("identical real copies in two folders are one detected skill; a different version stays apart", async () => {
+  const { inboxAcross, collectAcross } = await import("../server/service.ts");
+  const project = path.join(scratch, "projects", "comfy-game");
+  await writeSkill(path.join(project, ".claude", "skills", "comfy-x"), "same body");
+  await writeSkill(path.join(project, ".agents", "skills", "comfy-x"), "same body");
+  await writeSkill(path.join(project, ".claude", "skills", "two-versions"), "version one");
+  await writeSkill(path.join(project, ".agents", "skills", "two-versions"), "version two");
+  const scope = { kind: "project" as const, root: project };
+  const inbox = await inboxAcross([{ scope, label: "comfy-game" }]);
+
+  const comfy = inbox.filter((item) => item.name === "comfy-x");
+  assert.equal(comfy.length, 1);
+  assert.deepEqual(comfy[0].locations.map((location) => location.targetId).sort(), ["p-agents", "p-claude"]);
+  assert.equal(comfy[0].otherVersions, 0);
+  const versions = inbox.filter((item) => item.name === "two-versions");
+  assert.equal(versions.length, 2);
+  assert.ok(versions.every((item) => item.otherVersions === 1));
+
+  const results = await collectAcross(comfy[0].locations.map(({ targetId }) => ({ scope, targetId, name: "comfy-x" })), "adopt");
+  assert.deepEqual(results.map((result) => result.status), ["adopted", "adopted"], JSON.stringify(results));
+  for (const folder of [".claude", ".agents"]) {
+    const entry = await inspectEntry(path.join(project, folder, "skills", "comfy-x"), path.join(bucket, "skills"));
+    assert.equal(entry.kind, "link-bucket");
+  }
+});

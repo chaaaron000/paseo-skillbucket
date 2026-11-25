@@ -267,6 +267,8 @@ function DetectedSection({
                       : "⚠️ 버킷의 같은 이름과 내용이 다름"}
                   {" · "}
                   {item.locations.some((location) => location.kind === "dir") ? "실제 폴더" : "다른 도구의 링크"}
+                  {item.locations.length > 1 ? ` · ${item.locations.length}곳` : ""}
+                  {item.otherVersions ? ` · ⚠️ 같은 이름의 다른 버전 ${item.otherVersions}개` : ""}
                 </Text>
               </View>
               {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}

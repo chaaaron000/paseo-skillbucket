@@ -77,6 +77,8 @@ const inboxItemSchema = z.object({
   ),
   /** Compared with the bucket's skill of the same name. */
   bucketMatch: z.enum(["none", "same", "different"]),
+  /** Other items carry the same name with different content (two versions lying around). */
+  otherVersions: z.number(),
 });
 export type InboxItem = z.infer<typeof inboxItemSchema>;
 

@@ -126,7 +126,7 @@ function gatherInbox(scanned: Scanned, label: string, groups: Map<string, InboxI
       // Same name and same real folder: one skill shown in several places, possibly in several scopes.
       const key = `${name}::${process.platform === "win32" ? entry.realPath.toLowerCase() : entry.realPath}`;
       let item = groups.get(key);
-      if (!item) groups.set(key, (item = { name, source: entry.realPath, locations: [], bucketMatch: "none" }));
+      if (!item) groups.set(key, (item = { name, source: entry.realPath, locations: [], bucketMatch: "none", otherVersions: 0 }));
       item.locations.push({ targetId: target.def.id, path: entry.path, kind: entry.kind, scope: scanned.resolved.scope, scopeLabel: label });
     }
   }
@@ -136,13 +136,41 @@ function gatherInbox(scanned: Scanned, label: string, groups: Map<string, InboxI
 async function finishInbox(groups: Map<string, InboxItem>): Promise<InboxItem[]> {
   const known = new Set(await listBucketSkills());
   const meta = await readSkillMeta();
-  const inbox = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const inbox = await mergeCopies([...groups.values()]);
   for (const item of inbox) {
     if (!known.has(item.name)) continue;
     const hash = meta[item.name]?.hash ?? (await computedHash(bucketSkillDir(item.name)));
     item.bucketMatch = (await computedHash(item.source).catch(() => "")) === hash ? "same" : "different";
   }
   return inbox;
+}
+
+/**
+ * Real copies of one skill in several folders (e.g. .claude/skills/x and .agents/skills/x written
+ * by an installer) have different paths but the same content: they become one item with every
+ * place. Same name with other content stays separate, each told how many other versions exist.
+ */
+async function mergeCopies(items: InboxItem[]): Promise<InboxItem[]> {
+  const byName = new Map<string, InboxItem[]>();
+  for (const item of items) byName.set(item.name, [...(byName.get(item.name) ?? []), item]);
+  const out: InboxItem[] = [];
+  for (const [, same] of byName) {
+    if (same.length === 1) {
+      out.push(same[0]);
+      continue;
+    }
+    const byHash = new Map<string, InboxItem>();
+    for (const item of same) {
+      const hash = await computedHash(item.source).catch(() => `unreadable:${item.source}`);
+      const kept = byHash.get(hash);
+      if (kept) kept.locations.push(...item.locations);
+      else byHash.set(hash, item);
+    }
+    const versions = [...byHash.values()];
+    for (const item of versions) item.otherVersions = versions.length - 1;
+    out.push(...versions);
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 async function buildInbox(scanned: Scanned, label: string): Promise<{ inbox: InboxItem[]; external: MatrixData["external"] }> {
