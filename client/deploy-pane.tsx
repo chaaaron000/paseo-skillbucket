@@ -253,7 +253,8 @@ function DetectedSection({
       </View>
       {open
         ? items.map((item) => (
-            <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const, paddingVertical: 3 }]}>
+            <View key={`${item.name}:${item.source}`} style={{ paddingVertical: 4, gap: 4 }}>
+            <View style={[styles.row, { flexWrap: "nowrap" as const }]}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.text} numberOfLines={1}>
                   👻 {item.name}
@@ -268,6 +269,10 @@ function DetectedSection({
                   {item.locations.some((location) => location.kind === "dir") ? "실제 폴더" : "다른 도구의 링크"}
                 </Text>
               </View>
+              {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}
+              {item.bucketMatch === "same" ? <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} /> : null}
+            </View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, paddingLeft: 20 }}>
               {item.locations.map((location) => (
                 <HintPressable
                   key={`${location.targetId}`}
@@ -281,8 +286,7 @@ function DetectedSection({
                   <Text style={[styles.muted, { fontSize: 11 }]}>{shortPath(targetPathOf(location.targetId))}</Text>
                 </HintPressable>
               ))}
-              {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}
-              {item.bucketMatch === "same" ? <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} /> : null}
+            </View>
             </View>
           ))
         : null}
@@ -325,6 +329,11 @@ function Chip({
   );
 }
 
+/** Folder chips of one row: wrap onto more lines rather than squeeze the name beside them. */
+function ChipRow({ children }: { children: ReactNode }) {
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 4, flexShrink: 1, maxWidth: "65%" }}>{children}</View>;
+}
+
 function RemoveButton({ styles, label, onPress }: { styles: Styles; label: string; onPress(): void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={`${label} 이 범위에서 빼기`} hitSlop={6} style={{ paddingHorizontal: 6 }} onPress={onPress}>
@@ -356,12 +365,13 @@ function GroupDeployRow({
   const title = depth ? group.label : groupTitle(group.name);
   return (
     <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 4 }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${title} 펼치기`} style={{ flex: 1, minWidth: 0 }} onPress={onExpand}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${title} 펼치기`} style={{ flex: 1, minWidth: 140 }} onPress={onExpand}>
         <Text style={styles.text} numberOfLines={1}>
           {depth ? "  " : open ? "▾ " : "▸ "}
           {group.kind === "source" ? (depth ? "📁" : "🔗") : "📦"} {title} <Text style={styles.muted}>{total}</Text>
         </Text>
       </Pressable>
+      <ChipRow>
       {group.cells.map((cell) => {
         const fromParent = inherited.has(cell.targetId);
         const on = cell.desired || fromParent;
@@ -379,6 +389,7 @@ function GroupDeployRow({
           />
         );
       })}
+      </ChipRow>
       {onRemove ? <RemoveButton styles={styles} label={title} onPress={onRemove} /> : <View style={{ width: 22 }} />}
     </View>
   );
@@ -403,7 +414,7 @@ function SkillDeployRow({
 }) {
   return (
     <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 3 }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${row.skill} 상세 보기`} style={{ flex: 1, minWidth: 0 }} onPress={onExpand}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${row.skill} 상세 보기`} style={{ flex: 1, minWidth: 140 }} onPress={onExpand}>
         <Text style={styles.text} numberOfLines={1}>
           {depth ? "  " : ""}
           {row.inBucket ? "" : "👻 "}
@@ -414,6 +425,7 @@ function SkillDeployRow({
           {row.duplicateHarnesses.length ? ` · 중복: ${harnessList(row.duplicateHarnesses)}` : ""}
         </Text>
       </Pressable>
+      <ChipRow>
       {row.cells.map((cell) => (
         <Chip
           key={cell.targetId}
@@ -425,6 +437,7 @@ function SkillDeployRow({
           onPress={() => onToggle(cell)}
         />
       ))}
+      </ChipRow>
       {onRemove ? <RemoveButton styles={styles} label={row.skill} onPress={onRemove} /> : <View style={{ width: 22 }} />}
     </View>
   );
