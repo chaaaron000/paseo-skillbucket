@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Text, View } from "react-native";
 import { importCommit, importDiscard, importStage, type StagedData } from "../shared/rpc.ts";
+import { parseInstallCommand } from "../shared/install-command.ts";
 import { StagedReview, defaultChoice } from "./staged-review.tsx";
 import { Button, Dropdown, errorText, type Styles } from "./ui.tsx";
 
@@ -13,7 +14,7 @@ const METHODS: { value: Method; label: string; hint: string; placeholder: string
   {
     value: "remote",
     label: "skills add",
-    hint: "owner/repo, 저장소 URL, 하위 경로 URL, owner/repo@태그",
+    hint: "owner/repo, 저장소 URL, owner/repo@태그, 또는 README의 설치 명령을 그대로 붙여넣기",
     placeholder: "Unity-Technologies/skills",
   },
   { value: "local", label: "로컬 폴더", hint: "SKILL.md가 있는 폴더, 또는 그런 폴더들의 상위 폴더", placeholder: "D:\\my-skills" },
@@ -36,11 +37,20 @@ export function InstallBar({ styles }: { styles: Styles }) {
   const [group, setGroup] = useState("");
 
   const fetchSource = useMutation({
-    mutationFn: () => stage({ kind: method, source: source.trim() }),
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      // A pasted `skills add <source> --skill a b` command works as well as a bare source.
+      const parsed = method === "remote" ? parseInstallCommand(source) : undefined;
+      const data = await stage({ kind: method, source: parsed?.source ?? source.trim() });
+      return { data, wanted: parsed?.skills };
+    },
+    onSuccess: ({ data, wanted }) => {
       setStaged(data);
-      setChosen(defaultChoice(data));
       setGroup("");
+      if (!wanted) return setChosen(defaultChoice(data));
+      const present = new Set(data.skills.map((skill) => skill.name));
+      setChosen(new Set(wanted.filter((name) => present.has(name))));
+      const missing = wanted.filter((name) => !present.has(name));
+      if (missing.length) toast.show(`이 저장소에 없는 스킬: ${missing.join(", ")}`, { variant: "warning" });
     },
     onError: (error) => toast.error(errorText(error)),
   });
