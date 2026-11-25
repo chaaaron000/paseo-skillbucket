@@ -37,6 +37,7 @@ export function DeployPane({
   onToggleSkill,
   onToggleGroup,
   onRemove,
+  onReturnToBucket,
   onCollect,
   error,
 }: {
@@ -55,6 +56,8 @@ export function DeployPane({
   onToggleSkill(row: RowData, cell: CellData): void;
   onToggleGroup(group: string, targetId: string, on: boolean): void;
   onRemove(item: { skill?: string; group?: string }): void;
+  /** Take every listed skill's own deployment out of the scope; they stay in the bucket. */
+  onReturnToBucket(skills: string[]): void;
   /** Collect or adopt skills detected in this scope's folders. */
   onCollect(items: InboxItem[], intent: CollectIntent): void;
   error?: string;
@@ -230,6 +233,7 @@ export function DeployPane({
                   deployed={section.deployed}
                   open={isOpen}
                   onPress={() => fold(key)}
+                  onReturn={() => onReturnToBucket([...section.rows, ...section.subgroups.flatMap((sub) => sub.rows)].map((row) => row.skill))}
                 />
                 {isOpen
                   ? [
@@ -248,6 +252,7 @@ export function DeployPane({
                               depth={1}
                               open={subOpen}
                               onPress={() => fold(subKey)}
+                              onReturn={() => onReturnToBucket(sub.rows.map((row) => row.skill))}
                             />
                             {subOpen ? sub.rows.map((row) => skillRow(row, 2, `s:${row.skill}`, true)) : null}
                           </View>
@@ -401,6 +406,7 @@ function SourceHeader({
   depth = 0,
   open,
   onPress,
+  onReturn,
 }: {
   styles: Styles;
   icon: string;
@@ -410,22 +416,35 @@ function SourceHeader({
   depth?: number;
   open: boolean;
   onPress(): void;
+  /** Take every skill under this header out of the scope, back to bucket-only. */
+  onReturn(): void;
 }) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      accessibilityLabel={`${label} ${open ? "접기" : "펼치기"}`}
-      style={{ paddingLeft: depth * 14, paddingVertical: 4 }}
-      onPress={onPress}
-    >
-      <Text style={styles.text} numberOfLines={1}>
-        {open ? "▾" : "▸"} {icon} {label}{" "}
-        <Text style={deployed === count ? styles.success : styles.muted}>
-          {deployed}/{count} 배포됨
+    <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 4 }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={`${label} ${open ? "접기" : "펼치기"}`}
+        style={{ flex: 1, minWidth: 0 }}
+        onPress={onPress}
+      >
+        <Text style={styles.text} numberOfLines={1}>
+          {open ? "▾" : "▸"} {icon} {label}{" "}
+          <Text style={deployed === count ? styles.success : styles.muted}>
+            {deployed}/{count} 배포됨
+          </Text>
         </Text>
-      </Text>
-    </Pressable>
+      </Pressable>
+      <HintPressable
+        styles={styles}
+        accessibilityLabel={`${label} 버킷으로 되돌리기`}
+        hint={`${count}개 스킬의 배포를 이 범위에서 빼고, 미리보기를 거쳐 링크를 지웁니다. 버킷에는 남습니다.`}
+        style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
+        onPress={onReturn}
+      >
+        <Text style={[styles.muted, { fontSize: 11 }]}>↩ 버킷으로</Text>
+      </HintPressable>
+    </View>
   );
 }
 

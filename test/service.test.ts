@@ -370,3 +370,16 @@ test("a link to a folder another system manages counts as theirs, not as somethi
   assert.ok(!matrix.rows.some((row) => row.skill === "paseo-help"));
   assert.ok(matrix.external.some((item) => item.name === "paseo-help" && item.targetId === "g-claude"));
 });
+
+test("returning a source's skills to the bucket drops all their own deployments at once", async () => {
+  const { addToScope, removeManyFromScope } = await import("../server/service.ts");
+  for (const name of ["back-a", "back-b", "stays"]) {
+    await writeSkill(path.join(bucket, "skills", name), name);
+    await addToScope(global, { skill: name });
+  }
+  await removeManyFromScope(global, [{ skill: "back-a" }, { skill: "back-b" }]);
+  const toml = await readFile(path.join(bucket, "global.toml"), "utf8");
+  assert.doesNotMatch(toml, /back-a|back-b/);
+  assert.match(toml, /stays/);
+  assert.ok(existsSync(path.join(bucket, "skills", "back-a", "SKILL.md")), "still in the bucket");
+});

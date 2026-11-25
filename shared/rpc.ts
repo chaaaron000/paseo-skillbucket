@@ -422,6 +422,13 @@ export const deployRemove = defineRpc({
   output: z.object({ ok: z.literal(true) }),
 });
 
+/** Take many skills and groups out of the scope at once (e.g. everything from one source). */
+export const deployRemoveMany = defineRpc({
+  name: "skillbucket.deploy.remove-many",
+  input: z.object({ scope: scopeSchema, items: z.array(deployItemSchema).min(1) }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
 export const deploySetDefaults = defineRpc({
   name: "skillbucket.deploy.set-defaults",
   input: z.object({ scope: scopeSchema, targetIds: z.array(z.string()) }),

@@ -8,6 +8,7 @@ import {
   deployApply,
   deployPlan,
   deployRemove,
+  deployRemoveMany,
   deploySetDefaults,
   deployToggle,
   deployToggleGroup,
@@ -79,6 +80,16 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
 
   const addItem = useMutation({ mutationFn: (payload: DragPayload) => add({ scope, item: payload.kind === "skill" ? { skill: payload.id } : { group: payload.id } }), ...changed });
   const removeItem = useMutation({ mutationFn: (item: { skill?: string; group?: string }) => remove({ scope, item }), ...changed });
+  const removeMany = useRpc(deployRemoveMany);
+  // Taking a whole source back to the bucket: drop the declarations, then show the link removals.
+  const returnToBucket = useMutation({
+    mutationFn: (skills: string[]) => removeMany({ scope, items: skills.map((skill) => ({ skill })) }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries();
+      setPlanOpen(true);
+    },
+    onError,
+  });
   const saveDefaults = useMutation({ mutationFn: (targetIds: string[]) => setDefaults({ scope, targetIds }), ...changed });
   const toggleCell = useMutation({ mutationFn: (input: { skill: string; targetId: string; on: boolean }) => toggle({ scope, ...input }), ...changed });
   const toggleGroupCell = useMutation({ mutationFn: (input: { group: string; targetId: string; on: boolean }) => toggleGroup({ scope, ...input }), ...changed });
@@ -140,6 +151,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       }}
       onToggleGroup={(group, targetId, on) => toggleGroupCell.mutate({ group, targetId, on })}
       onRemove={(item) => removeItem.mutate(item)}
+      onReturnToBucket={(skills) => returnToBucket.mutate(skills)}
       onCollect={(items, intent) => setCollectRequest({ items, intent })}
       error={matrix.error ? errorText(matrix.error) : undefined}
     />

@@ -9,6 +9,7 @@ import {
   deployAdd,
   deployApply,
   deployRemove,
+  deployRemoveMany,
   deploySetDefaults,
   deployPlan,
   deployToggle,
@@ -63,6 +64,7 @@ import {
   loadMatrix,
   planScope,
   removeFromScope,
+  removeManyFromScope,
   setDefaultTargets,
   toggleDeploy,
 } from "./service.ts";
@@ -169,6 +171,11 @@ export function registerRpcs(server: PluginServerContext): void {
 
   server.handle(deployRemove, async ({ scope, item }) => {
     await removeFromScope(scope, item);
+    return { ok: true as const };
+  });
+
+  server.handle(deployRemoveMany, async ({ scope, items }) => {
+    await removeManyFromScope(scope, items);
     return { ok: true as const };
   });
 

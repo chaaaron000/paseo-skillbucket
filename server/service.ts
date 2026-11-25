@@ -365,9 +365,16 @@ export async function addToScope(scope: RpcScope, item: { skill?: string; group?
 
 /** Removes a skill's own or a group's whole deployment from the scope. */
 export async function removeFromScope(scope: RpcScope, item: { skill?: string; group?: string }): Promise<void> {
-  if (!item.skill === !item.group) throw new Error("Name exactly one skill or one group.");
+  await removeManyFromScope(scope, [item]);
+}
+
+/** Takes several skills' own and groups' deployments out of the scope in one write. */
+export async function removeManyFromScope(scope: RpcScope, items: { skill?: string; group?: string }[]): Promise<void> {
+  for (const item of items) if (!item.skill === !item.group) throw new Error("Name exactly one skill or one group.");
+  const skills = new Set(items.map((item) => item.skill).filter(Boolean));
+  const groups = new Set(items.map((item) => item.group).filter(Boolean));
   await editDeployFile(scope, (file) => {
-    file.deploy = file.deploy.filter((value) => (item.skill ? value.skill !== item.skill : value.group !== item.group));
+    file.deploy = file.deploy.filter((value) => !(value.skill && skills.has(value.skill)) && !(value.group && groups.has(value.group)));
   });
 }
 
