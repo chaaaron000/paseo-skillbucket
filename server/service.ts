@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { ActionData, InboxItem, MatrixData, Scope as RpcScope } from "../shared/rpc.ts";
 import { managedBy, targetById, targetsFor, type TargetDef, type TargetTier } from "../shared/targets.ts";
@@ -231,6 +231,7 @@ export async function collect(scope: RpcScope, items: { targetId: string; name: 
   const file = await readDeployFile(resolved.deployFile);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const results: { name: string; targetId: string; status: CollectStatus; message?: string }[] = [];
+  const locks = await readSkillLocks(resolved);
 
   // Links first: a real folder may be what other links point at, and adopting it moves it away.
   const ordered = [];
@@ -269,7 +270,15 @@ export async function collect(scope: RpcScope, items: { targetId: string; name: 
           dereference: true,
           filter: (source) => path.basename(source) !== ".git",
         });
-        await recordSkillMeta(name, { hash, importedFrom: entry.realPath, importedAt: new Date().toISOString() });
+        // A skills-CLI install leaves its source in a lock file; keep it so updates can be checked.
+        const locked = locks[name];
+        const fromLock = locked?.source && (!locked.computedHash || locked.computedHash === hash) ? locked : undefined;
+        await recordSkillMeta(name, {
+          hash,
+          importedFrom: entry.realPath,
+          importedAt: new Date().toISOString(),
+          ...(fromLock ? { source: fromLock.source, ...(fromLock.ref ? { ref: fromLock.ref } : {}), ...(fromLock.commit ? { commit: fromLock.commit } : {}) } : {}),
+        });
       }
 
       if (!adopt) {
@@ -309,5 +318,23 @@ async function moveFolder(from: string, to: string): Promise<void> {
     if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
     await cp(from, to, { recursive: true, verbatimSymlinks: true });
     await rm(from, { recursive: true });
+  }
+}
+
+interface LockedSkill {
+  source?: string;
+  ref?: string;
+  commit?: string;
+  computedHash?: string;
+}
+
+/** Entries of the skills CLI's lock files: the project's `skills-lock.json`, or the global one. */
+async function readSkillLocks(resolved: ResolvedScope): Promise<Record<string, LockedSkill>> {
+  const file = resolved.kind === "project" ? path.join(resolved.base, "skills-lock.json") : path.join(homeDir(), ".agents", ".skill-lock.json");
+  try {
+    const lock = JSON.parse(await readFile(file, "utf8")) as { skills?: Record<string, LockedSkill> };
+    return lock.skills ?? {};
+  } catch {
+    return {};
   }
 }

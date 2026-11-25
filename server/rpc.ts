@@ -10,6 +10,11 @@ import {
   groupSave,
   groupsList,
   bucketRestore,
+  importCommit,
+  importDiscard,
+  importStage,
+  updatesApply,
+  updatesCheck,
   inboxCollect,
   matrixLoad,
   projectLink,
@@ -31,6 +36,7 @@ import {
   readGroups,
 } from "./bucket.ts";
 import { deleteGroup, saveGroup, toggleGroupDeploy } from "./groups.ts";
+import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from "./importer.ts";
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
 import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
@@ -136,6 +142,27 @@ export function registerRpcs(server: PluginServerContext): void {
   server.handle(deployToggleGroup, async ({ scope, group, targetId, on }) => {
     await toggleGroupDeploy(scope, group, targetId, on);
     return { ok: true as const };
+  });
+
+  server.handle(importStage, ({ kind, source }) => (kind === "remote" ? stageRemote(source) : stageLocal(source)));
+
+  server.handle(importCommit, async ({ stageId, names, group }) => ({
+    results: await commitStage(stageId, names, group?.trim() || undefined),
+  }));
+
+  server.handle(importDiscard, async ({ stageId }) => {
+    await discardStage(stageId);
+    return { ok: true as const };
+  });
+
+  server.handle(updatesCheck, () => checkUpdates());
+
+  server.handle(updatesApply, async ({ items }) => {
+    const byStage = new Map<string, string[]>();
+    for (const { stageId, name } of items) byStage.set(stageId, [...(byStage.get(stageId) ?? []), name]);
+    const results = [];
+    for (const [stageId, names] of byStage) results.push(...(await commitStage(stageId, names, undefined, true)));
+    return { results };
   });
 
   server.handle(inboxCollect, async ({ scope, items, adopt }) => ({ results: await collect(scope, items, adopt) }));

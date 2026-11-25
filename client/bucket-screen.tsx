@@ -5,12 +5,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { bucketCreate, bucketInfo, scopesList, type Scope } from "../shared/rpc.ts";
+import { AddView } from "./add-view.tsx";
 import { DeployView } from "./deploy-view.tsx";
 import { GroupsView } from "./groups-view.tsx";
 import { RestoreCard, SyncView } from "./sync-view.tsx";
 import { Button, Chip, Tabs, errorText, makeStyles } from "./ui.tsx";
 
-type Tab = "deploy" | "groups" | "sync";
+type Tab = "deploy" | "add" | "groups" | "sync";
 
 export function BucketScreen({ theme, layout }: PluginScreenProps) {
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
@@ -72,6 +73,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
         onChange={setTab}
         tabs={[
           { id: "deploy", label: "배포" },
+          { id: "add", label: "담기" },
           { id: "groups", label: "그룹" },
           { id: "sync", label: "동기화" },
         ]}
@@ -96,6 +98,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
           <DeployView styles={styles} scope={scope} />
         </>
       ) : null}
+      {tab === "add" ? <AddView styles={styles} /> : null}
       {tab === "groups" ? <GroupsView styles={styles} /> : null}
       {tab === "sync" ? <SyncView styles={styles} emptyBucket={(info.data?.skills ?? 0) === 0} /> : null}
     </ScrollView>

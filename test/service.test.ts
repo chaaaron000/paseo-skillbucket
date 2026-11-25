@@ -150,3 +150,22 @@ test("a project folder linked to a bucket project id uses that id", async () => 
   await linkProject("local:made-on-another-pc-abc123", folder);
   assert.equal(await projectIdFor(folder), "local:made-on-another-pc-abc123");
 });
+
+test("collecting a skills-CLI install keeps its source from the lock file", async () => {
+  const { computedHash } = await import("../server/hash.ts");
+  const { readSkillMeta } = await import("../server/bucket.ts");
+  const installed = path.join(home, ".agents", "skills", "from-cli");
+  await writeSkill(installed, "installed by npx skills");
+  await writeFile(
+    path.join(home, ".agents", ".skill-lock.json"),
+    JSON.stringify({
+      version: 3,
+      skills: { "from-cli": { source: "owner/pack", commit: "abc123", computedHash: await computedHash(installed) } },
+    }),
+  );
+  const [result] = await collect(global, [{ targetId: "g-agents", name: "from-cli" }], false);
+  assert.equal(result.status, "imported");
+  const meta = (await readSkillMeta())["from-cli"];
+  assert.equal(meta.source, "owner/pack");
+  assert.equal(meta.commit, "abc123");
+});

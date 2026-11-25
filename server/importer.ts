@@ -1,0 +1,337 @@
+/**
+ * Brings new skills into the bucket. Remote sources are fetched by the vercel-labs `skills` CLI,
+ * used only as a downloader: it installs into an empty staging folder, never into a harness
+ * folder. The user reviews what was staged, then chosen skills move into the bucket.
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { listBucketSkills, readGroups, readSkillMeta, recordSkillMeta, type SkillMeta } from "./bucket.ts";
+import { saveGroup } from "./groups.ts";
+import { computedHash } from "./hash.ts";
+import { bucketSkillDir, isValidSkillId, localDir } from "./paths.ts";
+
+/** Pinned so a CLI release cannot change where staged files land or what the lock holds. */
+export const SKILLS_CLI = "skills@1.9.0";
+
+const SCRIPT_EXTENSIONS = new Set([".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".exe", ".dll", ".so", ".dylib"]);
+
+export interface StagedSkill {
+  name: string;
+  description?: string;
+  files: number;
+  /** Files that can run code; shown before anything reaches the bucket. */
+  scripts: string[];
+  hash: string;
+  bucketMatch: "none" | "same" | "different";
+}
+
+export interface Staged {
+  stageId: string;
+  source: string;
+  suggestedGroup?: string;
+  skills: StagedSkill[];
+}
+
+interface LockEntry {
+  source?: string;
+  ref?: string;
+  commit?: string;
+  sourceType?: string;
+  skillPath?: string;
+  computedHash?: string;
+}
+
+function stagingRoot(): string {
+  return path.join(localDir(), "staging");
+}
+
+function stageDir(stageId: string): string {
+  if (!/^[0-9a-z-]+$/.test(stageId)) throw new Error("Bad stage id");
+  return path.join(stagingRoot(), stageId);
+}
+
+function stagedSkillsDir(stageId: string): string {
+  return path.join(stageDir(stageId), ".agents", "skills");
+}
+
+async function newStage(source: string): Promise<string> {
+  await cleanOldStages();
+  const stageId = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+  await mkdir(stagedSkillsDir(stageId), { recursive: true });
+  await writeFile(path.join(stageDir(stageId), "source.txt"), source);
+  return stageId;
+}
+
+async function cleanOldStages(): Promise<void> {
+  if (!existsSync(stagingRoot())) return;
+  const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  for (const entry of await readdir(stagingRoot())) {
+    const full = path.join(stagingRoot(), entry);
+    if ((await stat(full)).mtimeMs < dayAgo) await rm(full, { recursive: true, force: true });
+  }
+}
+
+export async function discardStage(stageId: string): Promise<void> {
+  await rm(stageDir(stageId), { recursive: true, force: true });
+}
+
+/**
+ * Remote sources the CLI understands: `owner/repo`, `owner/repo@skill`, Git URLs, archive URLs.
+ * The character set keeps the value inert when Windows has to pass it through cmd.exe.
+ */
+export function isRemoteSource(source: string): boolean {
+  return /^[A-Za-z0-9@:/._~#?=&+,-]+$/.test(source) && !source.startsWith("-") && /[/:]/.test(source);
+}
+
+/** `owner/repo`, `https://github.com/owner/repo/tree/...`, `git@host:owner/repo.git` → `repo`. */
+export function suggestedGroupName(source: string): string | undefined {
+  const cleaned = source.replace(/[?#].*$/, "").replace(/\.git$/, "").replace(/\/tree\/.*$/, "");
+  const parts = cleaned.split(/[/:]/).filter(Boolean);
+  const repo = parts.length >= 2 ? parts[parts.length - 1] : undefined;
+  return repo?.replace(/@.*$/, "") || undefined;
+}
+
+function runCli(args: string[], cwd: string, timeoutMs = 5 * 60 * 1000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const windows = process.platform === "win32";
+    // npx is a .cmd on Windows, which Node only runs through a shell; arguments are validated.
+    const child = spawn(windows ? "npx.cmd" : "npx", windows ? args.map((arg) => `"${arg}"`) : args, {
+      cwd,
+      shell: windows,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", GIT_TERMINAL_PROMPT: "0", CI: "1" },
+    });
+    let out = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (out += chunk));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error("The skills CLI took too long and was stopped."));
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(new Error(`Could not run npx (Node.js 22.20+ is needed): ${error.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      // The CLI draws boxes and colors; keep the last lines readable for error reports.
+      const plain = out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+      if (code === 0) resolve(plain);
+      else reject(new Error(`skills CLI exited with ${code}: ${plain.split("\n").filter((line) => line.trim()).slice(-6).join(" ")}`));
+    });
+  });
+}
+
+/** Downloads every skill a remote source offers into a fresh staging folder. */
+export async function stageRemote(source: string): Promise<Staged> {
+  const trimmed = source.trim();
+  if (!isRemoteSource(trimmed)) throw new Error(`Not a source the skills CLI accepts: ${source}`);
+  const stageId = await newStage(trimmed);
+  try {
+    await runCli(["-y", SKILLS_CLI, "add", trimmed, "--skill", "*", "-a", "codex", "--copy", "-y"], stageDir(stageId));
+    return await describeStage(stageId, trimmed, suggestedGroupName(trimmed));
+  } catch (error) {
+    await discardStage(stageId);
+    throw error;
+  }
+}
+
+/** Stages a local skill folder, or every skill folder directly inside it. */
+export async function stageLocal(folder: string): Promise<Staged> {
+  const root = path.resolve(folder.trim());
+  if (!existsSync(root)) throw new Error(`Folder does not exist: ${root}`);
+  const candidates = existsSync(path.join(root, "SKILL.md"))
+    ? [root]
+    : (await readdir(root, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory() && existsSync(path.join(root, entry.name, "SKILL.md")))
+        .map((entry) => path.join(root, entry.name));
+  if (!candidates.length) throw new Error(`No SKILL.md in ${root} or its direct subfolders.`);
+  const stageId = await newStage(root);
+  for (const dir of candidates) {
+    await cp(dir, path.join(stagedSkillsDir(stageId), path.basename(dir)), {
+      recursive: true,
+      dereference: true,
+      filter: (src) => path.basename(src) !== ".git",
+    });
+  }
+  return describeStage(stageId, root, path.basename(root));
+}
+
+async function readLock(stageId: string): Promise<Record<string, LockEntry>> {
+  try {
+    const lock = JSON.parse(await readFile(path.join(stageDir(stageId), "skills-lock.json"), "utf8"));
+    return (lock.skills ?? {}) as Record<string, LockEntry>;
+  } catch {
+    return {};
+  }
+}
+
+async function describeStage(stageId: string, source: string, groupName?: string): Promise<Staged> {
+  const dir = stagedSkillsDir(stageId);
+  const known = new Set(await listBucketSkills());
+  const meta = await readSkillMeta();
+  const skills: StagedSkill[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !existsSync(path.join(dir, entry.name, "SKILL.md"))) continue;
+    const skillDir = path.join(dir, entry.name);
+    const files = await listFiles(skillDir);
+    const hash = await computedHash(skillDir);
+    let bucketMatch: StagedSkill["bucketMatch"] = "none";
+    if (known.has(entry.name)) {
+      const current = meta[entry.name]?.hash ?? (await computedHash(bucketSkillDir(entry.name)));
+      bucketMatch = current === hash ? "same" : "different";
+    }
+    skills.push({
+      name: entry.name,
+      description: await readFrontmatterDescription(path.join(skillDir, "SKILL.md")),
+      files: files.length,
+      scripts: files.filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file).toLowerCase())),
+      hash,
+      bucketMatch,
+    });
+  }
+  if (!skills.length) {
+    await discardStage(stageId);
+    throw new Error("The source had no skills.");
+  }
+  return { stageId, source, suggestedGroup: skills.length > 1 ? groupName : undefined, skills: skills.sort((a, b) => a.name.localeCompare(b.name)) };
+}
+
+async function listFiles(dir: string, prefix = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...(await listFiles(path.join(dir, entry.name), rel)));
+    else out.push(rel);
+  }
+  return out;
+}
+
+async function readFrontmatterDescription(file: string): Promise<string | undefined> {
+  const text = await readFile(file, "utf8").catch(() => "");
+  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
+  const line = front?.split(/\r?\n/).find((value) => value.startsWith("description:"));
+  return line?.slice("description:".length).trim().replace(/^["']|["']$/g, "") || undefined;
+}
+
+export interface CommitResult {
+  name: string;
+  status: "added" | "updated" | "same" | "conflict" | "error";
+  message?: string;
+}
+
+/**
+ * Moves chosen staged skills into the bucket. A skill whose name the bucket already uses with
+ * other content is a conflict unless `update` is set (used by "update from source").
+ */
+export async function commitStage(stageId: string, names: string[], group?: string, update = false): Promise<CommitResult[]> {
+  const dir = stagedSkillsDir(stageId);
+  if (!existsSync(dir)) throw new Error("This download expired. Fetch it again.");
+  const lock = await readLock(stageId);
+  const source = (await readStageSource(stageId)) ?? undefined;
+  const results: CommitResult[] = [];
+  const added: string[] = [];
+
+  for (const name of names) {
+    try {
+      if (!isValidSkillId(name)) throw new Error(`Not a usable skill folder name: ${name}`);
+      const from = path.join(dir, name);
+      if (!existsSync(path.join(from, "SKILL.md"))) throw new Error("Not in this download.");
+      const hash = await computedHash(from);
+      const destination = bucketSkillDir(name);
+      let status: CommitResult["status"] = "added";
+      if (existsSync(destination)) {
+        if ((await computedHash(destination)) === hash) {
+          results.push({ name, status: "same" });
+          added.push(name);
+          continue;
+        }
+        if (!update) {
+          results.push({ name, status: "conflict", message: "The bucket already holds a different skill with this name." });
+          continue;
+        }
+        // Replace the bucket copy in place; links keep pointing at the same folder.
+        if ((await lstat(destination)).isSymbolicLink()) throw new Error("Bucket skill is a link; refusing to replace it.");
+        await rm(destination, { recursive: true });
+        status = "updated";
+      }
+      await mkdir(path.dirname(destination), { recursive: true });
+      await rename(from, destination).catch(async () => {
+        await cp(from, destination, { recursive: true });
+      });
+      const entry = lock[name];
+      const meta: SkillMeta = {
+        hash,
+        importedAt: new Date().toISOString(),
+        ...(entry?.source ? { source: entry.source } : source ? { importedFrom: source } : {}),
+        ...(entry?.ref ? { ref: entry.ref } : {}),
+        ...(entry?.commit ? { commit: entry.commit } : {}),
+      };
+      await recordSkillMeta(name, meta);
+      results.push({ name, status });
+      added.push(name);
+    } catch (error) {
+      results.push({ name, status: "error", message: (error as Error).message });
+    }
+  }
+
+  if (group && added.length) {
+    const existing = (await readGroups())[group] ?? [];
+    await saveGroup(group, [...new Set([...existing, ...added])]);
+  }
+  // An update stage can hold other skills still waiting to be applied; old stages expire.
+  if (!update) await discardStage(stageId);
+  return results;
+}
+
+async function readStageSource(stageId: string): Promise<string | undefined> {
+  return readFile(path.join(stageDir(stageId), "source.txt"), "utf8").catch(() => undefined);
+}
+
+// ---- Updates ------------------------------------------------------------------------------
+
+export interface UpdateInfo {
+  name: string;
+  source: string;
+  stageId: string;
+  /** The bucket copy differs from what was imported: updating overwrites local edits. */
+  locallyModified: boolean;
+}
+
+/**
+ * Fetches every remote source the bucket's skills came from and lists skills whose source content
+ * changed. Each source is staged once; the stages stay until applied or discarded.
+ */
+export async function checkUpdates(): Promise<{ updates: UpdateInfo[]; errors: { source: string; message: string }[] }> {
+  const meta = await readSkillMeta();
+  const bySource = new Map<string, string[]>();
+  for (const [name, entry] of Object.entries(meta)) {
+    if (!entry.source || !existsSync(bucketSkillDir(name))) continue;
+    bySource.set(entry.source, [...(bySource.get(entry.source) ?? []), name]);
+  }
+  const updates: UpdateInfo[] = [];
+  const errors: { source: string; message: string }[] = [];
+  for (const [source, names] of bySource) {
+    let staged: Staged;
+    try {
+      staged = await stageRemote(source);
+    } catch (error) {
+      errors.push({ source, message: (error as Error).message });
+      continue;
+    }
+    let used = false;
+    for (const name of names) {
+      const fresh = staged.skills.find((skill) => skill.name === name);
+      if (!fresh || fresh.hash === meta[name].hash) continue;
+      const current = await computedHash(bucketSkillDir(name));
+      updates.push({ name, source, stageId: staged.stageId, locallyModified: current !== meta[name].hash });
+      used = true;
+    }
+    if (!used) await discardStage(staged.stageId);
+  }
+  return { updates, errors };
+}

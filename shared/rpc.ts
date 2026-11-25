@@ -285,3 +285,59 @@ export const deployToggleGroup = defineRpc({
   input: z.object({ scope: scopeSchema, group: z.string(), targetId: z.string(), on: z.boolean() }),
   output: z.object({ ok: z.literal(true) }),
 });
+
+const stagedSchema = z.object({
+  stageId: z.string(),
+  source: z.string(),
+  suggestedGroup: z.string().optional(),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string().optional(),
+      files: z.number(),
+      scripts: z.array(z.string()),
+      hash: z.string(),
+      bucketMatch: z.enum(["none", "same", "different"]),
+    }),
+  ),
+});
+export type StagedData = z.infer<typeof stagedSchema>;
+
+const commitResultSchema = z.object({
+  name: z.string(),
+  status: z.enum(["added", "updated", "same", "conflict", "error"]),
+  message: z.string().optional(),
+});
+
+export const importStage = defineRpc({
+  name: "skillbucket.import.stage",
+  input: z.object({ kind: z.enum(["remote", "local"]), source: z.string().min(1) }),
+  output: stagedSchema,
+});
+
+export const importCommit = defineRpc({
+  name: "skillbucket.import.commit",
+  input: z.object({ stageId: z.string(), names: z.array(z.string()).min(1), group: z.string().optional() }),
+  output: z.object({ results: z.array(commitResultSchema) }),
+});
+
+export const importDiscard = defineRpc({
+  name: "skillbucket.import.discard",
+  input: z.object({ stageId: z.string() }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+export const updatesCheck = defineRpc({
+  name: "skillbucket.updates.check",
+  input: z.object({}),
+  output: z.object({
+    updates: z.array(z.object({ name: z.string(), source: z.string(), stageId: z.string(), locallyModified: z.boolean() })),
+    errors: z.array(z.object({ source: z.string(), message: z.string() })),
+  }),
+});
+
+export const updatesApply = defineRpc({
+  name: "skillbucket.updates.apply",
+  input: z.object({ items: z.array(z.object({ stageId: z.string(), name: z.string() })).min(1) }),
+  output: z.object({ results: z.array(commitResultSchema) }),
+});
