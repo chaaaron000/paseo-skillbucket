@@ -12,7 +12,6 @@ import {
   deployToggle,
   deployToggleGroup,
   groupsList,
-  inboxCollect,
   matrixLoad,
   scopesList,
   type InboxItem,
@@ -21,6 +20,7 @@ import {
 } from "../shared/rpc.ts";
 import { HARNESSES } from "../shared/targets.ts";
 import { BucketPane } from "./bucket-pane.tsx";
+import { CollectDialog, type CollectIntent } from "./collect-dialog.tsx";
 import { DeployPane, type ScopeOption } from "./deploy-pane.tsx";
 import { DragRoot, type DragPayload } from "./drag.tsx";
 import { CONFLICT_LABEL } from "./labels.ts";
@@ -38,7 +38,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
   const [scopeKey, setScopeKey] = useState("global");
   const [advanced, setAdvanced] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
-  const [inboxConfirm, setInboxConfirm] = useState<{ items: InboxItem[]; adopt: boolean } | null>(null);
+  const [collectRequest, setCollectRequest] = useState<{ items: InboxItem[]; intent: CollectIntent } | null>(null);
 
   const listGroups = useRpc(groupsList);
   const listScopes = useRpc(scopesList);
@@ -50,7 +50,6 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
   const toggleGroup = useRpc(deployToggleGroup);
   const getPlan = useRpc(deployPlan);
   const apply = useRpc(deployApply);
-  const collect = useRpc(inboxCollect);
 
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => listGroups({}) });
   const scopes = useQuery({ queryKey: ["scopes"], queryFn: () => listScopes({}), enabled: !lockedScope });
@@ -95,26 +94,6 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
     },
     onError,
   });
-  const runCollect = useMutation({
-    mutationFn: (input: { items: InboxItem[]; adopt: boolean }) =>
-      collect({
-        scope,
-        adopt: input.adopt,
-        // Collecting copies once; adopting replaces every place the skill shows up.
-        items: input.items.flatMap((item) =>
-          (input.adopt ? item.locations : item.locations.slice(0, 1)).map(({ targetId }) => ({ targetId, name: item.name })),
-        ),
-      }),
-    onSuccess: (data) => {
-      const bad = data.results.filter((result) => result.status === "error" || result.status === "conflict");
-      if (bad.length) toast.error(`${bad.length}개 실패. 예: ${bad[0].name} — ${bad[0].message ?? bad[0].status}`);
-      else toast.show(`${data.results.length}개 처리 완료`, { variant: "success" });
-      setInboxConfirm(null);
-      refresh();
-    },
-    onError,
-  });
-
   const data = matrix.data;
   const pending = data ? data.rows.flatMap((row) => row.cells).filter((cell) => PENDING.has(cell.state)).length : 0;
 
@@ -124,7 +103,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       groups={groups.data}
       matrix={data}
       onDeploy={(payload) => addItem.mutate(payload)}
-      onCollect={(items, adopt) => setInboxConfirm({ items, adopt })}
+      onCollect={(items, intent) => setCollectRequest({ items, intent })}
     />
   );
   const deployPane = (
@@ -199,40 +178,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
         </Modal.Content>
       </Modal>
 
-      <Modal
-        title={inboxConfirm?.adopt ? "담고 인수하기" : "버킷에 담기"}
-        open={inboxConfirm !== null}
-        onOpenChange={(open) => !open && setInboxConfirm(null)}
-      >
-        <Modal.Content>
-          {inboxConfirm ? (
-            <View style={{ gap: 8 }}>
-              <Text style={styles.text}>
-                {inboxConfirm.items.length}개 스킬을 버킷으로 복사합니다.
-                {inboxConfirm.adopt
-                  ? " 그리고 스킬이 보이는 모든 자리를 버킷을 가리키는 링크로 바꿉니다. 실제 폴더는 버킷의 .local/adopted-backup으로 옮겨 두고 지우지 않습니다."
-                  : " 원래 자리는 건드리지 않습니다."}
-              </Text>
-              {inboxConfirm.items.slice(0, 30).map((item) => (
-                <Text key={`${item.name}:${item.source}`} style={styles.muted}>
-                  {item.name} — 원본 {item.source}
-                  {inboxConfirm.adopt ? ` · ${item.locations.length}곳을 링크로 교체` : ""}
-                </Text>
-              ))}
-              {inboxConfirm.items.length > 30 ? <Text style={styles.muted}>…외 {inboxConfirm.items.length - 30}개</Text> : null}
-              <View style={styles.row}>
-                <Button
-                  styles={styles}
-                  primary
-                  label={runCollect.isPending ? "처리 중…" : "실행"}
-                  disabled={runCollect.isPending}
-                  onPress={() => runCollect.mutate(inboxConfirm)}
-                />
-              </View>
-            </View>
-          ) : null}
-        </Modal.Content>
-      </Modal>
+      <CollectDialog styles={styles} scope={scope} request={collectRequest} onClose={() => setCollectRequest(null)} />
     </DragRoot>
   );
 }

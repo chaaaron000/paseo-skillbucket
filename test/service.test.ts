@@ -41,7 +41,7 @@ test("collect and adopt a hand-installed skill, then undeploy it without touchin
   assert.deepEqual(matrix.external.map((item) => item.name), ["paseo"]);
   assert.equal(matrix.rows.find((row) => row.skill === "hand-made")?.cells[0].state, "foreign");
 
-  const [result] = await collect(global, [{ targetId: "g-claude", name: "hand-made" }], true);
+  const [result] = await collect(global, [{ targetId: "g-claude", name: "hand-made" }], "adopt");
   assert.equal(result.status, "adopted", result.message);
   assert.equal((await inspectEntry(original, path.join(bucket, "skills"))).kind, "link-bucket");
   const backups = await readdir(path.join(bucket, ".local", "adopted-backup"));
@@ -67,7 +67,7 @@ test("collect and adopt a hand-installed skill, then undeploy it without touchin
 
 test("a same-named but different skill is a conflict, not an overwrite", async () => {
   await writeSkill(path.join(home, ".config", "opencode", "skills", "hand-made"), "a different one");
-  const [result] = await collect(global, [{ targetId: "g-opencode", name: "hand-made" }], false);
+  const [result] = await collect(global, [{ targetId: "g-opencode", name: "hand-made" }], "copy");
   assert.equal(result.status, "conflict");
   assert.match(await readFile(path.join(bucket, "skills", "hand-made", "SKILL.md"), "utf8"), /made by hand/);
 });
@@ -83,7 +83,7 @@ test("one source shown in several folders is one inbox item; adopting replaces e
   const item = matrix.inbox.find((value) => value.name === "shared-one")!;
   assert.equal(item.locations.length, 2);
 
-  const results = await collect(global, item.locations.map(({ targetId }) => ({ targetId, name: "shared-one" })), true);
+  const results = await collect(global, item.locations.map(({ targetId }) => ({ targetId, name: "shared-one" })), "adopt");
   assert.deepEqual(results.map((value) => value.status), ["adopted", "adopted"], JSON.stringify(results));
   for (const folder of [".claude", ".copilot"]) {
     const entry = await inspectEntry(path.join(home, folder, "skills", "shared-one"), path.join(bucket, "skills"));
@@ -103,7 +103,7 @@ test("a real folder that other links point at is adopted after those links", asy
   assert.equal(item.locations.length, 2);
   // Real folder listed first on purpose: collect must still handle the link before moving it.
   const ordered = [...item.locations].sort((a) => (a.kind === "dir" ? -1 : 1));
-  const results = await collect(global, ordered.map(({ targetId }) => ({ targetId, name: "root-one" })), true);
+  const results = await collect(global, ordered.map(({ targetId }) => ({ targetId, name: "root-one" })), "adopt");
   assert.ok(results.every((value) => value.status === "adopted"), JSON.stringify(results));
   assert.equal((await inspectEntry(realOne, path.join(bucket, "skills"))).kind, "link-bucket");
 });
@@ -163,7 +163,7 @@ test("collecting a skills-CLI install keeps its source from the lock file", asyn
       skills: { "from-cli": { source: "owner/pack", commit: "abc123", computedHash: await computedHash(installed) } },
     }),
   );
-  const [result] = await collect(global, [{ targetId: "g-agents", name: "from-cli" }], false);
+  const [result] = await collect(global, [{ targetId: "g-agents", name: "from-cli" }], "copy");
   assert.equal(result.status, "imported");
   const meta = (await readSkillMeta())["from-cli"];
   assert.equal(meta.source, "owner/pack");
@@ -190,4 +190,71 @@ test("a drop deploys to the scope's default targets; defaults can change; remove
   assert.deepEqual(await states(), ["g-claude:off", "g-agents:off", "g-antigravity:off"]);
   await assert.rejects(addToScope(global, { group: "no-such-group" }), /No such group/);
   await setDefaultTargets(global, ["g-claude", "g-agents"]);
+});
+
+test("consolidating a manager that linked each skill into many harness folders", async () => {
+  const { createLink } = await import("../server/links.ts");
+  const manager = path.join(scratch, "skills-manager", "skills");
+  await writeSkill(path.join(manager, "spread"), "linked everywhere");
+  await writeSkill(path.join(manager, "paseo-plugin"), "paseo skill kept by the manager");
+  const folders = [".claude/skills", ".codex/skills", ".omp/agent/skills", ".copilot/skills", ".junie/skills"];
+  for (const folder of folders) await createLink(path.join(manager, "spread"), path.join(home, ...folder.split("/"), "spread"));
+  await createLink(path.join(manager, "paseo-plugin"), path.join(home, ".claude", "skills", "paseo-plugin"));
+  // Paseo's own real install stays out of the inbox.
+  await writeSkill(path.join(home, ".agents", "skills", "paseo-help"), "installed by Paseo");
+
+  const matrix = await loadMatrix(global);
+  const spread = matrix.inbox.find((item) => item.name === "spread")!;
+  assert.equal(spread.locations.length, 5);
+  assert.ok(matrix.inbox.some((item) => item.name === "paseo-plugin"), "a link named paseo-* is collectable");
+  assert.ok(!matrix.inbox.some((item) => item.name === "paseo-help"), "a real paseo-* folder is Paseo's");
+
+  const items = [...spread.locations.map(({ targetId }) => ({ targetId, name: "spread" })), { targetId: "g-claude", name: "paseo-plugin" }];
+  const preview = await collect(global, items, "consolidate", true);
+  const summary = (results: typeof preview) => results.map((result) => `${result.name}@${result.targetId}:${result.status}`).sort();
+  const expected = [
+    "paseo-plugin@g-agents:deployed",
+    "paseo-plugin@g-claude:adopted",
+    "spread@g-agents:deployed",
+    "spread@g-claude:adopted",
+    "spread@g-codex-legacy:removed",
+    "spread@g-copilot:removed",
+    "spread@g-junie:removed",
+    "spread@g-omp:removed",
+  ];
+  assert.deepEqual(summary(preview), expected);
+  // A dry run changes nothing.
+  assert.equal(existsSync(path.join(bucket, "skills", "spread")), false);
+  assert.equal((await inspectEntry(path.join(home, ".codex", "skills", "spread"), path.join(bucket, "skills"))).kind, "link-foreign");
+
+  assert.deepEqual(summary(await collect(global, items, "consolidate")), expected);
+  const kind = (folder: string, name = "spread") => inspectEntry(path.join(home, ...folder.split("/"), name), path.join(bucket, "skills")).then((entry) => entry.kind);
+  assert.equal(await kind(".claude/skills"), "link-bucket");
+  assert.equal(await kind(".agents/skills"), "link-bucket");
+  for (const folder of [".codex/skills", ".omp/agent/skills", ".copilot/skills", ".junie/skills"]) assert.equal(await kind(folder), "none", folder);
+  assert.equal(await kind(".claude/skills", "paseo-plugin"), "link-bucket");
+  // The manager's own copies are untouched, so it can restore its links if needed.
+  assert.ok(existsSync(path.join(manager, "spread", "SKILL.md")));
+  const row = (await loadMatrix(global)).rows.find((value) => value.skill === "spread")!;
+  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "deployed", "off"]);
+});
+
+test("two different skills with one name in one batch: the second is a conflict, not dropped", async () => {
+  const first = path.join(scratch, "tool-a", "twin");
+  const second = path.join(home, ".gemini", "skills", "twin");
+  await writeSkill(first, "first twin");
+  await writeSkill(second, "second twin, different");
+  const { createLink } = await import("../server/links.ts");
+  await createLink(first, path.join(home, ".claude", "skills", "twin"));
+  const results = await collect(
+    global,
+    [
+      { targetId: "g-claude", name: "twin" },
+      { targetId: "g-gemini", name: "twin" },
+    ],
+    "consolidate",
+  );
+  assert.ok(results.some((result) => result.targetId === "g-gemini" && result.status === "conflict"), JSON.stringify(results));
+  assert.ok(existsSync(path.join(second, "SKILL.md")), "the conflicting folder stays where it was");
+  assert.match(await readFile(path.join(bucket, "skills", "twin", "SKILL.md"), "utf8"), /first twin/);
 });

@@ -3,6 +3,7 @@ import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { groupsList, InboxItem, MatrixData } from "../shared/rpc.ts";
+import type { CollectIntent } from "./collect-dialog.tsx";
 import { useDraggable, type DragPayload } from "./drag.tsx";
 import { Button, type Styles } from "./ui.tsx";
 
@@ -26,7 +27,7 @@ export function BucketPane({
   groups: GroupsData | undefined;
   matrix: MatrixData | undefined;
   onDeploy(payload: DragPayload): void;
-  onCollect(items: InboxItem[], adopt: boolean): void;
+  onCollect(items: InboxItem[], intent: CollectIntent): void;
 }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -231,7 +232,7 @@ function InboxSection({
 }: {
   styles: Styles;
   items: InboxItem[];
-  onCollect(items: InboxItem[], adopt: boolean): void;
+  onCollect(items: InboxItem[], intent: CollectIntent): void;
 }) {
   const [open, setOpen] = useState(false);
   const fresh = items.filter((item) => item.bucketMatch !== "different");
@@ -243,8 +244,8 @@ function InboxSection({
         </Text>
       </Pressable>
       <View style={styles.row}>
-        <Button styles={styles} label={`모두 담기 (${fresh.length})`} disabled={!fresh.length} onPress={() => onCollect(fresh, false)} />
-        <Button styles={styles} primary label="모두 담고 인수" disabled={!fresh.length} onPress={() => onCollect(fresh, true)} />
+        <Button styles={styles} label={`모두 담기 (${fresh.length})`} disabled={!fresh.length} onPress={() => onCollect(fresh, "copy")} />
+        <Button styles={styles} primary label="모두 인수…" disabled={!fresh.length} onPress={() => onCollect(fresh, "adopt")} />
       </View>
       {open
         ? items.map((item) => (
@@ -259,8 +260,8 @@ function InboxSection({
                   {item.locations.length}곳 · {item.source}
                 </Text>
               </View>
-              <Button styles={styles} label="담기" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], false)} />
-              <Button styles={styles} label="인수" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], true)} />
+              <Button styles={styles} label="담기" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], "copy")} />
+              <Button styles={styles} label="인수…" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], "adopt")} />
             </View>
           ))
         : null}

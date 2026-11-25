@@ -251,15 +251,20 @@ export const inboxCollect = defineRpc({
   input: z.object({
     scope: scopeSchema,
     items: z.array(z.object({ targetId: z.string(), name: z.string() })).min(1),
-    /** Also replace each original with a link to the bucket. */
-    adopt: z.boolean(),
+    /**
+     * copy: originals stay. adopt: each original becomes a bucket link. consolidate: bucket links
+     * only in the scope's default folders, the skill cleared from every other folder.
+     */
+    mode: z.enum(["copy", "adopt", "consolidate"]),
+    /** Report what would happen without changing anything. */
+    dryRun: z.boolean().optional(),
   }),
   output: z.object({
     results: z.array(
       z.object({
         name: z.string(),
         targetId: z.string(),
-        status: z.enum(["imported", "already-in-bucket", "conflict", "adopted", "error"]),
+        status: z.enum(["imported", "already-in-bucket", "conflict", "adopted", "removed", "deployed", "skipped", "error"]),
         message: z.string().optional(),
       }),
     ),

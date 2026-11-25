@@ -98,7 +98,7 @@ async function buildInbox(scanned: Scanned): Promise<{ inbox: InboxItem[]; exter
   const external: MatrixData["external"] = [];
   for (const target of scanned.all) {
     for (const [name, entry] of target.entries) {
-      const owner = managedBy(target.def.id, name);
+      const owner = managedBy(target.def.id, name, entry.kind);
       if (owner) {
         external.push({ name, targetId: target.def.id, owner });
         continue;
@@ -280,22 +280,38 @@ function setDirect(file: DeployFile, skill: string, targetPath: string, on: bool
 
 // ---- Inbox ------------------------------------------------------------------------------
 
-type CollectStatus = "imported" | "already-in-bucket" | "conflict" | "adopted" | "error";
+export type CollectMode = "copy" | "adopt" | "consolidate";
+type CollectStatus = "imported" | "already-in-bucket" | "conflict" | "adopted" | "removed" | "deployed" | "skipped" | "error";
 
 /**
- * Copies found skills into the bucket. With `adopt`, also replaces each original with a link to
- * the bucket and records the deployment, so the cell turns green. Real folders are moved to
- * `.local/adopted-backup/` first, never deleted.
+ * Copies found skills into the bucket, then, depending on `mode`:
+ * - copy: leaves every original where it is.
+ * - adopt: replaces each original with a bucket link and records it as deployed there.
+ * - consolidate: keeps a bucket link only in the scope's default folders (creating it where
+ *   missing) and clears the skill out of every other folder, for leaving a tool that copied
+ *   each skill into many harness folders.
+ * Scan-only folders (deprecated or unmanaged) are always cleared rather than relinked.
+ * Clearing removes links only; real folders move to `.local/adopted-backup/`, never deleted.
+ * With `dryRun`, nothing changes and the results say what would happen.
  */
-export async function collect(scope: RpcScope, items: { targetId: string; name: string }[], adopt: boolean) {
+export async function collect(
+  scope: RpcScope,
+  items: { targetId: string; name: string }[],
+  mode: CollectMode,
+  dryRun = false,
+) {
   if (!bucketExists()) throw new Error("Create the bucket first.");
   const resolved = await resolveScope(scope);
   const file = await readDeployFile(resolved.deployFile);
+  const defaults = defaultPaths(file);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const results: { name: string; targetId: string; status: CollectStatus; message?: string }[] = [];
   const locks = await readSkillLocks(resolved);
+  /** Name → content hash of what this run collected, to catch two different skills sharing a name. */
+  const collected = new Map<string, string>();
+  const failed = new Set<string>();
 
-  // Links first: a real folder may be what other links point at, and adopting it moves it away.
+  // Links first: a real folder may be what other links point at, and clearing it moves it away.
   const ordered = [];
   for (const item of items) {
     const def = targetById(item.targetId);
@@ -311,22 +327,23 @@ export async function collect(scope: RpcScope, items: { targetId: string; name: 
       const def = targetById(targetId);
       if (!def || def.scope !== resolved.kind) throw new Error(`Unknown target for this scope: ${targetId}`);
       if (!isValidSkillId(name)) throw new Error(`Not a usable skill folder name: ${name}`);
-      if (managedBy(targetId, name)) throw new Error(`Managed by another tool: ${name}`);
       const entryPath = path.join(resolveUnder(resolved.base, def.path), name);
       const entry = await inspectEntry(entryPath, bucketSkillsDir());
+      if (managedBy(targetId, name, entry.kind)) throw new Error(`Managed by another tool: ${name}`);
       if ((entry.kind !== "link-foreign" && entry.kind !== "dir") || !entry.realPath) {
         throw new Error(`Nothing to collect at ${entryPath} (${entry.kind})`);
       }
 
       const hash = await computedHash(entry.realPath);
       const destination = bucketSkillDir(name);
-      const alreadyThere = existsSync(destination);
-      if (alreadyThere) {
-        if ((await computedHash(destination)) !== hash) {
-          report("conflict", "The bucket already holds a different skill with this name.");
-          continue;
-        }
-      } else {
+      const alreadyThere = existsSync(destination) || collected.has(name);
+      const differs = collected.has(name) ? collected.get(name) !== hash : existsSync(destination) && (await computedHash(destination)) !== hash;
+      if (differs) {
+        report("conflict", "The bucket already holds a different skill with this name.");
+        failed.add(name);
+        continue;
+      }
+      if (!alreadyThere && !dryRun) {
         await cp(entry.realPath, destination, {
           recursive: true,
           dereference: true,
@@ -342,28 +359,63 @@ export async function collect(scope: RpcScope, items: { targetId: string; name: 
           ...(fromLock ? lockMeta(fromLock) : {}),
         });
       }
+      collected.set(name, hash);
 
-      if (!adopt) {
+      if (mode === "copy") {
         report(alreadyThere ? "already-in-bucket" : "imported");
         continue;
       }
 
-      if (entry.kind === "link-foreign") {
-        await removeLink(entryPath);
-      } else {
-        const backup = path.join(localDir(), "adopted-backup", stamp, targetId, name);
-        await mkdir(path.dirname(backup), { recursive: true });
-        await moveFolder(entryPath, backup);
+      const keep = def.tier !== "scan" && (mode === "adopt" || defaults.includes(def.path));
+      if (!dryRun) {
+        if (entry.kind === "link-foreign") {
+          await removeLink(entryPath);
+        } else {
+          const backup = path.join(localDir(), "adopted-backup", stamp, targetId, name);
+          await mkdir(path.dirname(backup), { recursive: true });
+          await moveFolder(entryPath, backup);
+        }
+        if (keep) await createLink(destination, entryPath);
       }
-      await createLink(destination, entryPath);
-      setDirect(file, name, def.path, true);
-      report("adopted");
+      if (keep) setDirect(file, name, def.path, true);
+      report(keep ? "adopted" : "removed");
     } catch (error) {
       report("error", (error as Error).message);
+      failed.add(name);
     }
   }
 
-  if (adopt) {
+  // Consolidating leaves each skill in every default folder, linking where nothing was yet.
+  if (mode === "consolidate") {
+    for (const name of collected.keys()) {
+      if (failed.has(name)) continue;
+      for (const targetPath of defaults) {
+        const def = targetsFor(resolved.kind, ["default", "advanced"]).find((value) => value.path === targetPath);
+        if (!def) continue;
+        const entryPath = path.join(resolveUnder(resolved.base, targetPath), name);
+        const handled = results.some((result) => result.name === name && result.targetId === def.id && result.status === "adopted");
+        if (handled) continue;
+        const entry = await inspectEntry(entryPath, bucketSkillsDir());
+        const owner = managedBy(def.id, name, entry.kind);
+        if (owner) {
+          // Another system keeps its own copy here (e.g. Paseo's skills); leave it and do not claim the folder.
+          results.push({ name, targetId: def.id, status: "skipped", message: `${owner} keeps its own copy here.` });
+          continue;
+        }
+        if (entry.kind === "none") {
+          if (!dryRun) await createLink(bucketSkillDir(name), entryPath);
+          setDirect(file, name, targetPath, true);
+          results.push({ name, targetId: def.id, status: "deployed" });
+        } else if (entry.kind === "link-bucket") {
+          setDirect(file, name, targetPath, true);
+        } else {
+          results.push({ name, targetId: def.id, status: "conflict", message: `Something else is already at ${entryPath}.` });
+        }
+      }
+    }
+  }
+
+  if (mode !== "copy" && !dryRun) {
     if (resolved.projectId && !file.project) file.project = { id: resolved.projectId, display: path.basename(resolved.base) };
     await writeDeployFile(resolved.deployFile, file);
     if (resolved.kind === "project") await refreshGitExclude(resolved);

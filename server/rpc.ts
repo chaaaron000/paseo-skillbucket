@@ -209,5 +209,5 @@ export function registerRpcs(server: PluginServerContext): void {
     return { results };
   });
 
-  server.handle(inboxCollect, async ({ scope, items, adopt }) => ({ results: await collect(scope, items, adopt) }));
+  server.handle(inboxCollect, async ({ scope, items, mode, dryRun }) => ({ results: await collect(scope, items, mode, dryRun) }));
 }

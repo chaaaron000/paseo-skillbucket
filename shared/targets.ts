@@ -36,6 +36,7 @@ export const HARNESSES: HarnessDef[] = [
   { id: "pi", label: "Pi", providers: ["pi"], reload: "/reload" },
   { id: "antigravity", label: "Antigravity", providers: ["antigravity"], reload: "/skills reload" },
   { id: "gemini", label: "Gemini CLI", providers: [], reload: "/skills reload" },
+  { id: "junie", label: "Junie", providers: [] },
 ];
 
 export const TARGETS: TargetDef[] = [
@@ -64,6 +65,8 @@ export const TARGETS: TargetDef[] = [
     tier: "scan",
     note: "Deprecated by Codex; still read.",
   },
+  // Not offered: no Paseo provider uses it. Scanned so links other tools left there are seen.
+  { id: "g-junie", scope: "global", path: ".junie/skills", harnesses: ["junie"], tier: "scan" },
   // Project, offered by default
   { id: "p-claude", scope: "project", path: ".claude/skills", harnesses: ["claude", "opencode", "copilot", "omp"], tier: "default" },
   {
@@ -85,11 +88,12 @@ export const TARGETS: TargetDef[] = [
  * Entries another system owns. They are never collected or offered for adoption.
  * `target` limits a rule to one target id; `name` is the entry's folder name.
  */
-export const EXTERNALLY_MANAGED: { target?: string; name: RegExp; owner: string }[] = [
+export const EXTERNALLY_MANAGED: { target?: string; name: RegExp; owner: string; kinds?: string[] }[] = [
   { name: /^\./, owner: "hidden" },
   { target: "g-claude", name: /^synced$/, owner: "claude.ai" },
-  // Paseo installs its orchestration skills into several harness folders and updates them itself.
-  { name: /^paseo(-[a-z-]+)?$/, owner: "Paseo" },
+  // Paseo installs its orchestration skills as real folders and updates them itself. A link with
+  // such a name was put there by another tool, so it is collected like any other skill.
+  { name: /^paseo(-[a-z-]+)?$/, owner: "Paseo", kinds: ["dir"] },
 ];
 
 export function targetsFor(scope: ScopeKind, tiers: TargetTier[] = ["default"]): TargetDef[] {
@@ -100,6 +104,10 @@ export function targetById(id: string): TargetDef | undefined {
   return TARGETS.find((target) => target.id === id);
 }
 
-export function managedBy(targetId: string, name: string): string | undefined {
-  return EXTERNALLY_MANAGED.find((rule) => (!rule.target || rule.target === targetId) && rule.name.test(name))?.owner;
+/** `kind` is the entry's kind on disk; rules limited to some kinds match only those. */
+export function managedBy(targetId: string, name: string, kind?: string): string | undefined {
+  return EXTERNALLY_MANAGED.find(
+    (rule) =>
+      (!rule.target || rule.target === targetId) && rule.name.test(name) && (!rule.kinds || (kind !== undefined && rule.kinds.includes(kind))),
+  )?.owner;
 }
