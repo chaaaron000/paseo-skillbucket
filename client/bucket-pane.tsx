@@ -24,6 +24,8 @@ export function BucketPane({
   inbox,
   onDeploy,
   onCollect,
+  scanning,
+  onRescan,
 }: {
   styles: Styles;
   groups: GroupsData | undefined;
@@ -32,6 +34,9 @@ export function BucketPane({
   inbox: InboxItem[];
   onDeploy(payload: DragPayload): void;
   onCollect(items: InboxItem[], intent: CollectIntent): void;
+  /** A scan of the bucket, inbox or deployment is running. */
+  scanning: boolean;
+  onRescan(): void;
 }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -101,10 +106,11 @@ export function BucketPane({
   return (
     <View style={{ flex: 1, gap: 8 }}>
       <View style={[styles.row, { justifyContent: "space-between" as const }]}>
-        <Text style={styles.heading}>버킷</Text>
-        <Text style={styles.muted}>
-          스킬 {groups?.skills.length ?? 0}개 · ✓ = 이 범위에 배포됨
-        </Text>
+        <View style={styles.row}>
+          <Text style={styles.heading}>버킷</Text>
+          <Text style={styles.muted}>스킬 {groups?.skills.length ?? 0}개 · ✓ = 이 범위에 배포됨</Text>
+        </View>
+        <Button styles={styles} label={scanning ? "스캔 중…" : "다시 스캔"} disabled={scanning} onPress={onRescan} />
       </View>
       <TextInput
         accessibilityLabel="버킷 검색"

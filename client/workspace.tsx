@@ -116,6 +116,11 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       groups={groups.data}
       matrix={data}
       inbox={inboxItems}
+      scanning={matrix.isFetching || inbox.isFetching || groups.isFetching}
+      onRescan={() => {
+        // Everything on screen comes from the disk; read it all again.
+        void queryClient.invalidateQueries();
+      }}
       onDeploy={(payload) => addItem.mutate(payload)}
       onCollect={(items, intent) => setCollectRequest({ items, intent })}
     />
