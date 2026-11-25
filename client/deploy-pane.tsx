@@ -5,7 +5,7 @@ import type { CellData, GroupView, MatrixData, RowData, Scope } from "../shared/
 import { targetById } from "../shared/targets.ts";
 import { DropZone, type DragPayload } from "./drag.tsx";
 import { STATE_GLYPH, STATE_LABEL, harnessList } from "./labels.ts";
-import { Button, Dropdown, type Styles } from "./ui.tsx";
+import { Button, Dropdown, HintPressable, type Styles } from "./ui.tsx";
 
 export interface ScopeOption {
   key: string;
@@ -120,24 +120,33 @@ export function DeployPane({
       </View>
 
       {matrix ? (
-        <View style={[styles.row, { alignItems: "flex-start" as const }]}>
-          <Text style={[styles.muted, { paddingTop: 6 }]}>놓으면 배포될 경로</Text>
+        <View style={[styles.row, { gap: 6, zIndex: 4 }]}>
+          <Text style={styles.muted}>놓으면 배포될 경로</Text>
           {matrix.targets.map((target) => {
             const on = matrix.defaults.includes(target.id);
             return (
-              <Pressable
+              <HintPressable
                 key={target.id}
+                styles={styles}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: on }}
                 accessibilityLabel={`${target.path} 기본 경로`}
-                style={[styles.chip, on ? styles.chipActive : null, { maxWidth: 200 }]}
+                hint={`읽는 하네스: ${harnessList(target.harnesses)}`}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: on ? styles.colors.accent : styles.colors.border,
+                }}
                 onPress={() => onToggleDefault(target.id)}
               >
-                <Text style={on ? styles.chipTextActive : styles.chipText}>{shortPath(target.path)}</Text>
-                <Text style={[styles.muted, on ? { color: styles.colors.accentForeground } : null, { fontSize: 10 }]} numberOfLines={2}>
-                  {harnessList(target.harnesses)}
-                </Text>
-              </Pressable>
+                <Text style={{ fontSize: 12, color: on ? styles.colors.accent : styles.colors.foregroundMuted }}>{on ? "✓" : "＋"}</Text>
+                <Text style={{ fontSize: 12, color: on ? styles.colors.foreground : styles.colors.foregroundMuted }}>{shortPath(target.path)}</Text>
+              </HintPressable>
             );
           })}
         </View>
@@ -215,17 +224,34 @@ function Section({ styles, label }: { styles: Styles; label: string }) {
   return <Text style={[styles.muted, { paddingTop: 10, paddingBottom: 2, fontWeight: "600" as const }]}>{label}</Text>;
 }
 
-function Chip({ styles, glyph, label, hint, onPress }: { styles: Styles; glyph: string; label: string; hint: string; onPress(): void }) {
+/** One folder's state for an item; hover shows the state and which harnesses read the folder. */
+function Chip({
+  styles,
+  targetId,
+  glyph,
+  label,
+  state,
+  onPress,
+}: {
+  styles: Styles;
+  targetId: string;
+  glyph: string;
+  label: string;
+  state: string;
+  onPress(): void;
+}) {
+  const harnesses = harnessList(targetById(targetId)?.harnesses ?? []);
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${label}: ${hint}`}
+    <HintPressable
+      styles={styles}
+      accessibilityLabel={label}
+      hint={`${state} · 읽는 하네스: ${harnesses}`}
       style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
       onPress={onPress}
     >
       <Text style={{ fontSize: 12 }}>{glyph}</Text>
       <Text style={[styles.muted, { fontSize: 11 }]}>{label}</Text>
-    </Pressable>
+    </HintPressable>
   );
 }
 
@@ -275,9 +301,10 @@ function GroupDeployRow({
           <Chip
             key={cell.targetId}
             styles={styles}
+            targetId={cell.targetId}
             glyph={glyph}
             label={`${shortPath(targetPathOf(cell.targetId))} ${cell.deployed}/${total}${fromParent && !cell.desired ? "↑" : ""}`}
-            hint={state}
+            state={`그룹 ${state}, 스킬 ${cell.deployed}/${total}개 배포됨`}
             onPress={() => onToggle(cell.targetId, !cell.desired)}
           />
         );
@@ -321,9 +348,10 @@ function SkillDeployRow({
         <Chip
           key={cell.targetId}
           styles={styles}
+          targetId={cell.targetId}
           glyph={STATE_GLYPH[cell.state]}
           label={`${shortPath(targetPathOf(cell.targetId))}${cell.viaGroups.length ? " 📦" : ""}`}
-          hint={STATE_LABEL[cell.state]}
+          state={`${STATE_LABEL[cell.state]}${cell.viaGroups.length ? ` (그룹: ${cell.viaGroups.map(groupTitle).join(", ")})` : ""}`}
           onPress={() => onToggle(cell)}
         />
       ))}

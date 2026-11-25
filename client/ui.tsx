@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Pressable, ScrollView, Text, View, type StyleProp, type ViewStyle } from "react-native";
 
 export function makeStyles(theme: PluginTheme, compact: boolean) {
   const c = theme.colors;
@@ -150,6 +150,71 @@ export function Dropdown<T extends string>({
               </Pressable>
             ))}
           </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * A pressable with a hint that appears on mouse hover, or on long press on touch screens.
+ * The hint floats below the control and does not move the layout.
+ */
+export function HintPressable({
+  styles,
+  hint,
+  children,
+  onPress,
+  style,
+  accessibilityRole = "button",
+  accessibilityLabel,
+  accessibilityState,
+}: {
+  styles: Styles;
+  hint: string;
+  children: ReactNode;
+  onPress(): void;
+  style?: StyleProp<ViewStyle>;
+  accessibilityRole?: "button" | "checkbox";
+  accessibilityLabel: string;
+  accessibilityState?: { checked?: boolean; selected?: boolean };
+}) {
+  const [shown, setShown] = useState(false);
+  return (
+    <View style={{ zIndex: shown ? 30 : 0 }}>
+      <Pressable
+        accessibilityRole={accessibilityRole}
+        accessibilityLabel={`${accessibilityLabel}. ${hint}`}
+        accessibilityState={accessibilityState}
+        style={style}
+        onPress={onPress}
+        onHoverIn={() => setShown(true)}
+        onHoverOut={() => setShown(false)}
+        onLongPress={() => setShown(true)}
+        onPressOut={() => setShown(false)}
+      >
+        {children}
+      </Pressable>
+      {shown ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            top: "100%",
+            left: 0,
+            marginTop: 4,
+            minWidth: 160,
+            maxWidth: 280,
+            paddingHorizontal: 8,
+            paddingVertical: 5,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: styles.colors.border,
+            backgroundColor: styles.colors.surface2,
+            zIndex: 30,
+          }}
+        >
+          <Text style={{ color: styles.colors.foreground, fontSize: 12 }}>{hint}</Text>
         </View>
       ) : null}
     </View>
