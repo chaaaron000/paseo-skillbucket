@@ -4,6 +4,32 @@
 
 작성일 2026-11-25 · 상태: 초안 · 근거 자료: [하네스별 스킬 경로 조사](research/harness-skill-paths.md)
 
+## 구현 현황 (2026-11-25)
+
+| 항목 | 상태 | 코드 |
+|---|---|---|
+| 타깃 카탈로그 (경로 ↔ 하네스) | 완료 | `shared/targets.ts` |
+| Reconcile 엔진: 스캔 → 계획 → 미리보기 → 적용 → 재스캔 | 완료 | `server/plan.ts`, `server/service.ts` |
+| 상태 6종 매트릭스, 칸별 실제 경로 표시 | 완료 | `client/deploy-view.tsx` |
+| 수신함: 원본 기준 묶음, 담기 / 담고 인수 | 완료 | `server/service.ts` `collect` |
+| 외부 lock 파일에서 출처 복구 | 완료 | `readSkillLocks` |
+| 그룹 편집, 그룹 행, 그룹 단위 배포 | 완료 | `server/groups.ts`, `client/groups-view.tsx` |
+| Git Sync, 충돌 시 중단, 원격 버전 받기, 복원 | 완료 | `server/sync.ts`, `client/sync-view.tsx` |
+| 프로젝트 배포를 버킷에 저장, 적용 대기 표시, 폴더 연결 | 완료 | `server/project-id.ts` |
+| Worktree 훅, `.git/info/exclude` 관리 | 완료 | `index.server.ts` |
+| `skills` CLI로 담기 + 검토 + 자동 그룹, 로컬 폴더 | 완료 | `server/importer.ts`, `client/add-view.tsx` |
+| 업데이트 확인·적용 | 완료 | `checkUpdates` |
+| 워크스페이스 Skills 패널, 사이드바 배지 | 완료 | `client/workspace-panel.tsx`, `index.client.tsx` |
+| 복사 fallback (ledger) | 하지 않음 | 10장 7번: junction 실패 환경이 확인되기 전까지 보류 |
+| 고급 타깃 카탈로그 사용자 오버라이드 | 미구현 | |
+| 다국어 (현재 한국어 UI) | 미구현 | |
+| UI 실사용 검증 | 미확인 | 화면은 사용자 확인 필요 |
+
+아래 본문은 초안 당시의 설계다. 구현하면서 바뀐 점:
+- 6.2 A: CLI의 `--list` 출력을 파싱하지 않고, 전부 임시 폴더에 받은 뒤 파일시스템을 읽어 검토 화면을 만든다.
+- 6.6: 충돌 해결 수단으로 "원격 버전 받기"(로컬 상태는 `skillbucket-backup/<시각>` 브랜치에 보존)를 추가했다.
+- 수신함 주기 확인은 `agent.turn.after` 대신 사이드바 배지의 1분 주기 전역 스캔으로 대신한다.
+
 ## 0. 목적
 
 스킬을 한곳(Bucket)에 모아 두고, 원하는 범위(글로벌/프로젝트)와 경로에 배포하며, Git으로 백업·복원하는 Paseo 플러그인.
