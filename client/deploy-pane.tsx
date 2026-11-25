@@ -75,6 +75,15 @@ export function DeployPane({
     (row) => !row.cells.some((cell) => cell.desired) && row.cells.some((cell) => cell.state === "leftover" || cell.state === "broken"),
   );
   const detected = matrix?.inbox ?? [];
+  const sections = groupBySource(directRows, matrix?.groups ?? []);
+  // Source sections start open; a click folds one away.
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const fold = (key: string) => {
+    const next = new Set(folded);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setFolded(next);
+  };
 
   /** Targets an ancestor group turns on, shown as inherited on a subgroup. */
   const inherited = (group: GroupView) => {
@@ -207,8 +216,48 @@ export function DeployPane({
             );
           })}
 
-          {directRows.length ? <Section styles={styles} label="스킬" /> : null}
-          {directRows.map((row) => skillRow(row, 0, `s:${row.skill}`, true))}
+          {directRows.length ? <Section styles={styles} label={`스킬 ${directRows.length}`} /> : null}
+          {sections.map((section) => {
+            const key = `src:${section.id}`;
+            const isOpen = !folded.has(key);
+            return (
+              <View key={key}>
+                <SourceHeader
+                  styles={styles}
+                  icon={section.id ? "🔗" : "·"}
+                  label={section.label}
+                  count={section.total}
+                  deployed={section.deployed}
+                  open={isOpen}
+                  onPress={() => fold(key)}
+                />
+                {isOpen
+                  ? [
+                      ...section.rows.map((row) => skillRow(row, 1, `s:${row.skill}`, true)),
+                      ...section.subgroups.map((sub) => {
+                        const subKey = `${key}/${sub.label}`;
+                        const subOpen = !folded.has(subKey);
+                        return (
+                          <View key={subKey}>
+                            <SourceHeader
+                              styles={styles}
+                              icon="📁"
+                              label={sub.label}
+                              count={sub.rows.length}
+                              deployed={sub.rows.filter(isDeployed).length}
+                              depth={1}
+                              open={subOpen}
+                              onPress={() => fold(subKey)}
+                            />
+                            {subOpen ? sub.rows.map((row) => skillRow(row, 2, `s:${row.skill}`, true)) : null}
+                          </View>
+                        );
+                      }),
+                    ]
+                  : null}
+              </View>
+            );
+          })}
 
           {detected.length ? <DetectedSection styles={styles} items={detected} onCollect={onCollect} /> : null}
 
@@ -293,6 +342,90 @@ function DetectedSection({
           ))
         : null}
     </View>
+  );
+}
+
+/** Every one of the row's wanted folders is deployed. */
+function isDeployed(row: RowData): boolean {
+  const wanted = row.cells.filter((cell) => cell.desired);
+  return wanted.length > 0 && wanted.every((cell) => cell.state === "deployed");
+}
+
+interface SourceSection {
+  /** Source group id, or "" for skills with no recorded source. */
+  id: string;
+  label: string;
+  rows: RowData[];
+  subgroups: { label: string; rows: RowData[] }[];
+  total: number;
+  deployed: number;
+}
+
+/**
+ * Sorts individually deployed skills under the source they came from, and its subfolder, like
+ * the bucket tree. Skills with no recorded source come last, together.
+ */
+function groupBySource(rows: RowData[], groups: GroupView[]): SourceSection[] {
+  const sources = groups.filter((group) => group.kind === "source");
+  const sections = new Map<string, SourceSection>();
+  const section = (id: string, label: string) => {
+    if (!sections.has(id)) sections.set(id, { id, label, rows: [], subgroups: [], total: 0, deployed: 0 });
+    return sections.get(id)!;
+  };
+  for (const row of rows) {
+    // The most specific source group holding the skill: a subfolder before its repository.
+    const holders = sources.filter((group) => group.skills.includes(row.skill));
+    const sub = holders.find((group) => group.parent);
+    const root = sub ? sources.find((group) => group.name === sub.parent) : holders.find((group) => !group.parent);
+    const target = root ? section(root.name, groupTitle(root.name)) : section("", "출처 모름");
+    if (sub) {
+      let entry = target.subgroups.find((value) => value.label === sub.label);
+      if (!entry) target.subgroups.push((entry = { label: sub.label, rows: [] }));
+      entry.rows.push(row);
+    } else {
+      target.rows.push(row);
+    }
+    target.total++;
+    if (isDeployed(row)) target.deployed++;
+  }
+  for (const value of sections.values()) value.subgroups.sort((a, b) => a.label.localeCompare(b.label));
+  return [...sections.values()].sort((a, b) => (a.id === "" ? 1 : b.id === "" ? -1 : a.label.localeCompare(b.label)));
+}
+
+function SourceHeader({
+  styles,
+  icon,
+  label,
+  count,
+  deployed,
+  depth = 0,
+  open,
+  onPress,
+}: {
+  styles: Styles;
+  icon: string;
+  label: string;
+  count: number;
+  deployed: number;
+  depth?: number;
+  open: boolean;
+  onPress(): void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={`${label} ${open ? "접기" : "펼치기"}`}
+      style={{ paddingLeft: depth * 14, paddingVertical: 4 }}
+      onPress={onPress}
+    >
+      <Text style={styles.text} numberOfLines={1}>
+        {open ? "▾" : "▸"} {icon} {label}{" "}
+        <Text style={deployed === count ? styles.success : styles.muted}>
+          {deployed}/{count} 배포됨
+        </Text>
+      </Text>
+    </Pressable>
   );
 }
 
