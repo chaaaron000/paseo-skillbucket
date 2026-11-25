@@ -141,3 +141,12 @@ test("groups: deploy as a unit, rename follows deployments, delete removes them"
   assert.equal(existsSync(path.join(home, ".claude", "skills", "g-one")), false);
   assert.ok(existsSync(path.join(bucket, "skills", "g-one", "SKILL.md")));
 });
+
+test("a project folder linked to a bucket project id uses that id", async () => {
+  const { linkProject, projectIdFor } = await import("../server/project-id.ts");
+  const folder = path.join(scratch, "no-git-project");
+  await mkdir(folder, { recursive: true });
+  assert.match(await projectIdFor(folder), /^local:no-git-project-[0-9a-f]{6}$/);
+  await linkProject("local:made-on-another-pc-abc123", folder);
+  assert.equal(await projectIdFor(folder), "local:made-on-another-pc-abc123");
+});

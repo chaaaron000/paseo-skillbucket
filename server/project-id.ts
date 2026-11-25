@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { localDir } from "./paths.ts";
 
 const run = promisify(execFile);
 
@@ -40,6 +41,8 @@ export async function mainCheckout(root: string): Promise<string> {
  * one get `local:<folder>-<hash of the main checkout path>`, which only this PC can resolve.
  */
 export async function projectIdFor(root: string): Promise<string> {
+  const linked = await linkedIdFor(root);
+  if (linked) return linked;
   const origin = await git(root, ["config", "--get", "remote.origin.url"]);
   if (origin) return normalizeRemote(origin);
   const main = await mainCheckout(root);
@@ -70,4 +73,38 @@ export async function writeGitExclude(root: string, relativePaths: string[]): Pr
   if (next === current) return;
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, next);
+}
+
+// ---- Links from bucket project ids to folders on this PC (.local/paths.json) ---------------
+
+const norm = (value: string) => {
+  const resolved = path.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+};
+
+export async function readLinks(): Promise<Record<string, string>> {
+  try {
+    return JSON.parse(await readFile(path.join(localDir(), "paths.json"), "utf8")) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Makes `root` (and its worktrees) use `projectId`. For a project whose id this PC cannot work
+ * out itself, such as a `local:` id made on another PC.
+ */
+export async function linkProject(projectId: string, root: string): Promise<void> {
+  const links = await readLinks();
+  for (const [id, linkedRoot] of Object.entries(links)) if (norm(linkedRoot) === norm(root)) delete links[id];
+  links[projectId] = path.resolve(root);
+  await mkdir(localDir(), { recursive: true });
+  await writeFile(path.join(localDir(), "paths.json"), `${JSON.stringify(links, null, 2)}\n`);
+}
+
+async function linkedIdFor(root: string): Promise<string | undefined> {
+  const links = await readLinks();
+  if (!Object.keys(links).length) return undefined;
+  const candidates = new Set([norm(root), norm(await mainCheckout(root))]);
+  return Object.entries(links).find(([, linkedRoot]) => candidates.has(norm(linkedRoot)))?.[0];
 }

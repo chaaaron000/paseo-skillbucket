@@ -9,14 +9,31 @@ import {
   groupDelete,
   groupSave,
   groupsList,
+  bucketRestore,
   inboxCollect,
   matrixLoad,
+  projectLink,
   scopesList,
+  syncResetRemote,
+  syncRun,
+  syncSetRemote,
+  syncStatusRpc,
 } from "../shared/rpc.ts";
-import { bucketExists, createBucket, listBucketSkills, readDescription, readGroups } from "./bucket.ts";
+import { existsSync } from "node:fs";
+import {
+  allDeployFiles,
+  bucketExists,
+  createBucket,
+  listBucketSkills,
+  projectDeployFile,
+  readDeployFile,
+  readDescription,
+  readGroups,
+} from "./bucket.ts";
 import { deleteGroup, saveGroup, toggleGroupDeploy } from "./groups.ts";
 import { bucketRoot } from "./paths.ts";
-import { projectIdFor } from "./project-id.ts";
+import { linkProject, projectIdFor } from "./project-id.ts";
+import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
 import { applyScope, collect, loadMatrix, planScope, toggleDeploy } from "./service.ts";
 
 async function info() {
@@ -39,14 +56,47 @@ export function registerRpcs(server: PluginServerContext): void {
   server.handle(scopesList, async (_input, { paseo }) => {
     const { projects } = await paseo.projects.list();
     const out = [];
+    const matched = new Set<string>();
     for (const project of projects) {
-      out.push({
-        root: project.projectRootPath,
-        name: project.projectCustomName || project.projectDisplayName,
-        projectId: await projectIdFor(project.projectRootPath).catch(() => ""),
-      });
+      const root = project.projectRootPath;
+      if (!existsSync(root)) continue;
+      const projectId = await projectIdFor(root).catch(() => "");
+      const declared = projectId !== "" && existsSync(projectDeployFile(projectId));
+      if (declared) matched.add(projectId);
+      // A project restored from the bucket shows how much is waiting to be applied.
+      const pending = declared ? await planScope({ kind: "project", root }).then((plan) => plan.actions.length, () => 0) : 0;
+      out.push({ root, name: project.projectCustomName || project.projectDisplayName, projectId, declared, pending });
     }
-    return { projects: out.sort((a, b) => a.name.localeCompare(b.name)) };
+    const orphans = [];
+    for (const file of (await allDeployFiles()).slice(1)) {
+      const data = await readDeployFile(file).catch(() => undefined);
+      if (data?.project && !matched.has(data.project.id) && data.deploy.length) {
+        orphans.push({ projectId: data.project.id, display: data.project.display });
+      }
+    }
+    return { projects: out.sort((a, b) => a.name.localeCompare(b.name)), orphans };
+  });
+
+  server.handle(projectLink, async ({ projectId, root }) => {
+    if (!existsSync(root)) throw new Error(`Folder does not exist: ${root}`);
+    await linkProject(projectId, root);
+    return { ok: true as const };
+  });
+
+  server.handle(syncStatusRpc, () => syncStatus());
+
+  server.handle(syncSetRemote, async ({ url }) => {
+    await setRemote(url);
+    return syncStatus();
+  });
+
+  server.handle(syncRun, () => sync());
+
+  server.handle(syncResetRemote, () => resetToRemote());
+
+  server.handle(bucketRestore, async ({ url }) => {
+    await restore(url);
+    return { ok: true as const };
   });
 
   server.handle(matrixLoad, ({ scope, advanced }) => loadMatrix(scope, advanced));

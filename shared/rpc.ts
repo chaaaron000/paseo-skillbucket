@@ -141,8 +141,75 @@ export const scopesList = defineRpc({
   name: "skillbucket.scopes.list",
   input: z.object({}),
   output: z.object({
-    projects: z.array(z.object({ root: z.string(), name: z.string(), projectId: z.string() })),
+    projects: z.array(
+      z.object({
+        root: z.string(),
+        name: z.string(),
+        projectId: z.string(),
+        /** The bucket holds deployments for this project. */
+        declared: z.boolean(),
+        /** Disk actions waiting for "apply", e.g. after restoring the bucket on a new PC. */
+        pending: z.number(),
+      }),
+    ),
+    /** Project deployments in the bucket that match no project Paseo knows on this PC. */
+    orphans: z.array(z.object({ projectId: z.string(), display: z.string().optional() })),
   }),
+});
+
+export const projectLink = defineRpc({
+  name: "skillbucket.projects.link",
+  input: z.object({ projectId: z.string().min(1), root: z.string().min(1) }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+const syncStatusSchema = z.object({
+  isRepo: z.boolean(),
+  remote: z.string().optional(),
+  branch: z.string().optional(),
+  changes: z.number(),
+  ahead: z.number().optional(),
+  behind: z.number().optional(),
+  lastCommit: z.object({ hash: z.string(), subject: z.string(), date: z.string() }).optional(),
+  lastSync: z.object({ at: z.string(), ok: z.boolean(), message: z.string() }).optional(),
+});
+export type SyncStatusData = z.infer<typeof syncStatusSchema>;
+
+export const syncStatusRpc = defineRpc({
+  name: "skillbucket.sync.status",
+  input: z.object({}),
+  output: syncStatusSchema,
+});
+
+export const syncSetRemote = defineRpc({
+  name: "skillbucket.sync.set-remote",
+  input: z.object({ url: z.string().min(1) }),
+  output: syncStatusSchema,
+});
+
+export const syncRun = defineRpc({
+  name: "skillbucket.sync.run",
+  input: z.object({}),
+  output: z.object({
+    ok: z.boolean(),
+    committed: z.boolean(),
+    pulled: z.number(),
+    pushed: z.boolean(),
+    conflicts: z.array(z.string()),
+    message: z.string(),
+  }),
+});
+
+export const syncResetRemote = defineRpc({
+  name: "skillbucket.sync.reset-to-remote",
+  input: z.object({}),
+  output: z.object({ backupBranch: z.string() }),
+});
+
+export const bucketRestore = defineRpc({
+  name: "skillbucket.bucket.restore",
+  input: z.object({ url: z.string().min(1) }),
+  output: z.object({ ok: z.literal(true) }),
 });
 
 export const matrixLoad = defineRpc({

@@ -7,9 +7,10 @@ import { Text, View } from "react-native";
 import { bucketCreate, bucketInfo, scopesList, type Scope } from "../shared/rpc.ts";
 import { DeployView } from "./deploy-view.tsx";
 import { GroupsView } from "./groups-view.tsx";
+import { RestoreCard, SyncView } from "./sync-view.tsx";
 import { Button, Chip, Tabs, errorText, makeStyles } from "./ui.tsx";
 
-type Tab = "deploy" | "groups";
+type Tab = "deploy" | "groups" | "sync";
 
 export function BucketScreen({ theme, layout }: PluginScreenProps) {
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
@@ -50,6 +51,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
               <Button styles={styles} primary label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
             </View>
           </View>
+          <RestoreCard styles={styles} />
         </View>
       </View>
     );
@@ -71,6 +73,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
         tabs={[
           { id: "deploy", label: "배포" },
           { id: "groups", label: "그룹" },
+          { id: "sync", label: "동기화" },
         ]}
       />
 
@@ -83,7 +86,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
                 <Chip
                   key={project.root}
                   styles={styles}
-                  label={project.name}
+                  label={project.pending ? `${project.name} · ${project.pending}` : project.name}
                   active={scope.kind === "project" && scope.root === project.root}
                   onPress={() => setScope({ kind: "project", root: project.root })}
                 />
@@ -94,6 +97,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
         </>
       ) : null}
       {tab === "groups" ? <GroupsView styles={styles} /> : null}
+      {tab === "sync" ? <SyncView styles={styles} emptyBucket={(info.data?.skills ?? 0) === 0} /> : null}
     </ScrollView>
   );
 }
