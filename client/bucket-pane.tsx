@@ -2,8 +2,7 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import { ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { groupsList, InboxItem, MatrixData } from "../shared/rpc.ts";
-import type { CollectIntent } from "./collect-dialog.tsx";
+import type { groupsList, MatrixData } from "../shared/rpc.ts";
 import { DiscoverDialog } from "./discover-dialog.tsx";
 import { useDraggable, type DragPayload } from "./drag.tsx";
 import { Button, type Styles } from "./ui.tsx";
@@ -13,27 +12,25 @@ type GroupEntry = GroupsData["groups"][number];
 type SkillEntry = GroupsData["skills"][number];
 
 /**
- * Everything in the bucket, as a tree: source groups and their subgroups, the user's groups,
- * skills in no group, and the inbox of skills found outside the bucket. Rows drag onto the
- * deploy pane, or deploy with their → button.
+ * Everything in the bucket, as a tree: source groups and their subgroups, the user's groups and
+ * skills in no group. Rows drag onto the deploy pane, or deploy with their → button. Skills found
+ * outside the bucket are shown on the deploy side, per scope.
  */
 export function BucketPane({
   styles,
   groups,
   matrix,
-  inbox,
   onDeploy,
-  onCollect,
+  onRemove,
   scanning,
   onRescan,
 }: {
   styles: Styles;
   groups: GroupsData | undefined;
   matrix: MatrixData | undefined;
-  /** Skills found outside the bucket, across every scope. */
-  inbox: InboxItem[];
   onDeploy(payload: DragPayload): void;
-  onCollect(items: InboxItem[], intent: CollectIntent): void;
+  /** Take skills out of the bucket; absent names means all of them. */
+  onRemove(names?: string[]): void;
   /** A scan of the bucket, inbox or deployment is running. */
   scanning: boolean;
   onRescan(): void;
@@ -93,6 +90,7 @@ export function BucketPane({
                   depth={depth + 1}
                   deployed={deployedSkills.has(name)}
                   onDeploy={() => onDeploy({ kind: "skill", id: name, label: name })}
+                  onRemove={() => onRemove([name])}
                 />
               ))
           : null}
@@ -110,7 +108,10 @@ export function BucketPane({
           <Text style={styles.heading}>버킷</Text>
           <Text style={styles.muted}>스킬 {groups?.skills.length ?? 0}개 · ✓ = 이 범위에 배포됨</Text>
         </View>
-        <Button styles={styles} label={scanning ? "스캔 중…" : "다시 스캔"} disabled={scanning} onPress={onRescan} />
+        <View style={styles.row}>
+          <Button styles={styles} label={scanning ? "스캔 중…" : "다시 스캔"} disabled={scanning} onPress={onRescan} />
+          <Button styles={styles} label="전체 빼기…" disabled={!groups?.skills.length} onPress={() => onRemove()} />
+        </View>
       </View>
       <TextInput
         accessibilityLabel="버킷 검색"
@@ -121,7 +122,6 @@ export function BucketPane({
         onChangeText={setFilter}
       />
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 2, paddingBottom: 24 }}>
-        {inbox.length ? <InboxSection styles={styles} items={inbox} onCollect={onCollect} /> : null}
         {unsourced.length ? (
           <View style={[styles.card, { padding: 8, gap: 6 }]}>
             <Text style={styles.text}>
@@ -145,20 +145,16 @@ export function BucketPane({
             depth={0}
             deployed={deployedSkills.has(name)}
             onDeploy={() => onDeploy({ kind: "skill", id: name, label: name })}
+            onRemove={() => onRemove([name])}
           />
         ))}
-        {groups && !groups.skills.length && !inbox.length ? (
-          <Text style={styles.muted}>버킷이 비어 있습니다. 위에서 설치하거나, 다른 도구로 설치된 스킬이 수신함에 나타나면 담으세요.</Text>
+        {groups && !groups.skills.length ? (
+          <Text style={styles.muted}>버킷이 비어 있습니다. 위에서 설치하거나, 오른쪽 "감지됨"에서 이미 설치된 스킬을 담으세요.</Text>
         ) : null}
       </ScrollView>
       <DiscoverDialog styles={styles} open={discovering} unsourced={unsourced} onClose={() => setDiscovering(false)} />
     </View>
   );
-}
-
-/** Where an inbox skill was found: "전역", project names. */
-function scopesOf(item: InboxItem): string {
-  return [...new Set(item.locations.map((location) => location.scopeLabel))].join(", ");
 }
 
 function groupPayload(group: GroupEntry): DragPayload {
@@ -226,12 +222,14 @@ function SkillNode({
   depth,
   deployed,
   onDeploy,
+  onRemove,
 }: {
   styles: Styles;
   skill: SkillEntry;
   depth: number;
   deployed: boolean;
   onDeploy(): void;
+  onRemove(): void;
 }) {
   const handlers = useDraggable({ kind: "skill", id: skill.name, label: skill.name });
   return (
@@ -247,101 +245,16 @@ function SkillNode({
           </Text>
         ) : null}
       </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${skill.name} 버킷에서 빼기`}
+        hitSlop={6}
+        style={{ paddingHorizontal: 6 }}
+        onPress={onRemove}
+      >
+        <Text style={styles.muted}>−</Text>
+      </Pressable>
       <DeployButton styles={styles} label={skill.name} onPress={onDeploy} />
-    </View>
-  );
-}
-
-/**
- * Skills found outside the bucket, as two steps in one direction: the inbox holds skills the
- * bucket does not have yet, and collecting copies them in. Collected skills move on to pending
- * adoption, where their original places are still another tool's; adopting turns those places
- * into bucket links.
- */
-function InboxSection({
-  styles,
-  items,
-  onCollect,
-}: {
-  styles: Styles;
-  items: InboxItem[];
-  onCollect(items: InboxItem[], intent: CollectIntent): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [openHeld, setOpenHeld] = useState(false);
-  const fresh = items.filter((item) => item.bucketMatch === "none");
-  const held = items.filter((item) => item.bucketMatch === "same");
-  const clashing = items.filter((item) => item.bucketMatch === "different");
-  const locations = (list: InboxItem[]) => list.reduce((sum, item) => sum + item.locations.length, 0);
-
-  return (
-    <View style={{ gap: 6 }}>
-      {fresh.length || clashing.length ? (
-        <View style={[styles.card, { padding: 8, gap: 6 }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="수신함 펼치기" onPress={() => setOpen(!open)}>
-            <Text style={styles.text}>
-              {open ? "▾" : "▸"} 📥 ① 수신함 <Text style={styles.muted}>· 버킷에 없는 스킬 {fresh.length}개</Text>
-              {clashing.length ? <Text style={styles.warning}> · 이름 충돌 {clashing.length}개</Text> : null}
-            </Text>
-          </Pressable>
-          {fresh.length ? (
-            <>
-              <Text style={styles.muted}>담으면 버킷에 복사되고 ② 인수 대기로 넘어갑니다. 원래 자리는 그대로입니다.</Text>
-              <View style={styles.row}>
-                <Button styles={styles} primary label={`모두 담기 (${fresh.length})`} onPress={() => onCollect(fresh, "copy")} />
-              </View>
-            </>
-          ) : null}
-          {open
-            ? [...fresh, ...clashing].map((item) => (
-                <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const }]}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.text} numberOfLines={1}>
-                      {item.name}
-                      {item.bucketMatch === "different" ? <Text style={styles.warning}> ⚠️ 버킷의 같은 이름과 내용이 다름</Text> : null}
-                    </Text>
-                    <Text style={styles.muted} numberOfLines={1}>
-                      {scopesOf(item)} · {item.locations.length}곳 · {item.source}
-                    </Text>
-                  </View>
-                  {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}
-                </View>
-              ))
-            : null}
-        </View>
-      ) : null}
-
-      {held.length ? (
-        <View style={[styles.card, { padding: 8, gap: 6 }]}>
-          <Pressable accessibilityRole="button" accessibilityLabel="인수 대기 목록 펼치기" onPress={() => setOpenHeld(!openHeld)}>
-            <Text style={styles.text}>
-              {openHeld ? "▾" : "▸"} 🔁 ② 인수 대기 <Text style={styles.muted}>· 버킷에 담김 {held.length}개</Text>
-            </Text>
-          </Pressable>
-          <Text style={styles.muted}>
-            버킷에는 이미 같은 내용이 있지만, 하네스는 아직 다른 도구가 만든 {locations(held)}개 위치에서 읽고 있습니다. 인수하면 그 자리가 버킷
-            링크로 바뀌어 여기서 관리됩니다.
-          </Text>
-          <View style={styles.row}>
-            <Button styles={styles} primary label={`모두 인수… (${held.length})`} onPress={() => onCollect(held, "adopt")} />
-          </View>
-          {openHeld
-            ? held.map((item) => (
-                <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const }]}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.text} numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    <Text style={styles.muted} numberOfLines={1}>
-                      {scopesOf(item)} · {item.locations.length}곳 · {item.source}
-                    </Text>
-                  </View>
-                  <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} />
-                </View>
-              ))
-            : null}
-        </View>
-      ) : null}
     </View>
   );
 }

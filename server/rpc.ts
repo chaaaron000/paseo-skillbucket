@@ -3,6 +3,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 type PaseoApi = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 import {
   bucketAttention,
+  bucketRemove,
   bucketCreate,
   bucketInfo,
   deployAdd,
@@ -46,6 +47,7 @@ import {
   readSkillMeta,
 } from "./bucket.ts";
 import { discoverSources, linkSuggested } from "./discover.ts";
+import { bucketFolders, removeFromBucket } from "./remove.ts";
 import { deleteGroup, loadGroupDefs, saveGroup, toggleGroupDeploy } from "./groups.ts";
 import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from "./importer.ts";
 import { bucketRoot } from "./paths.ts";
@@ -91,11 +93,15 @@ async function info() {
 export function registerRpcs(server: PluginServerContext): void {
   server.handle(bucketInfo, info);
 
-  server.handle(bucketAttention, async (_input, { paseo }) => attention(await allScopes(paseo)));
+  server.handle(bucketAttention, () => attention());
 
   server.handle(inboxLoad, async (_input, { paseo }) => ({
     items: await inboxAcross(await allScopes(paseo)),
     scannedAt: new Date().toISOString(),
+  }));
+
+  server.handle(bucketRemove, async ({ names, dryRun }, { paseo }) => ({
+    results: await removeFromBucket(names ?? (await bucketFolders()), await allScopes(paseo), dryRun),
   }));
 
   server.handle(bucketCreate, async () => {

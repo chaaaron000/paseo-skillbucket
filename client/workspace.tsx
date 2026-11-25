@@ -12,7 +12,6 @@ import {
   deployToggle,
   deployToggleGroup,
   groupsList,
-  inboxLoad,
   matrixLoad,
   scopesList,
   type InboxItem,
@@ -22,6 +21,7 @@ import {
 import { HARNESSES } from "../shared/targets.ts";
 import { BucketPane } from "./bucket-pane.tsx";
 import { CollectDialog, type CollectIntent } from "./collect-dialog.tsx";
+import { RemoveDialog } from "./remove-dialog.tsx";
 import { DeployPane, type ScopeOption } from "./deploy-pane.tsx";
 import { DragRoot, type DragPayload } from "./drag.tsx";
 import { CONFLICT_LABEL } from "./labels.ts";
@@ -39,10 +39,10 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
   const [scopeKey, setScopeKey] = useState("global");
   const [advanced, setAdvanced] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
+  const [removeRequest, setRemoveRequest] = useState<{ names?: string[] } | null>(null);
   const [collectRequest, setCollectRequest] = useState<{ items: InboxItem[]; intent: CollectIntent } | null>(null);
 
   const listGroups = useRpc(groupsList);
-  const loadInbox = useRpc(inboxLoad);
   const listScopes = useRpc(scopesList);
   const loadMatrix = useRpc(matrixLoad);
   const add = useRpc(deployAdd);
@@ -71,17 +71,6 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
 
   const matrixKey = ["matrix", scope, advanced];
   const matrix = useQuery({ queryKey: matrixKey, queryFn: () => loadMatrix({ scope, advanced }) });
-  // The inbox covers global and every project at once, whatever scope the right pane shows.
-  const inbox = useQuery({ queryKey: ["inbox"], queryFn: () => loadInbox({}) });
-  const inboxItems = useMemo(() => {
-    const items = inbox.data?.items ?? [];
-    if (!lockedScope) return items;
-    // A workspace panel shows only what lies in its own project.
-    const key = JSON.stringify(lockedScope);
-    return items
-      .map((item) => ({ ...item, locations: item.locations.filter((location) => JSON.stringify(location.scope) === key) }))
-      .filter((item) => item.locations.length);
-  }, [inbox.data, lockedScope]);
   const plan = useQuery({ queryKey: ["plan", scope], queryFn: () => getPlan({ scope }), enabled: planOpen, staleTime: 0 });
 
   const refresh = () => void queryClient.invalidateQueries();
@@ -115,14 +104,13 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       styles={styles}
       groups={groups.data}
       matrix={data}
-      inbox={inboxItems}
-      scanning={matrix.isFetching || inbox.isFetching || groups.isFetching}
+      scanning={matrix.isFetching || groups.isFetching}
       onRescan={() => {
         // Everything on screen comes from the disk; read it all again.
         void queryClient.invalidateQueries();
       }}
       onDeploy={(payload) => addItem.mutate(payload)}
-      onCollect={(items, intent) => setCollectRequest({ items, intent })}
+      onRemove={(names) => setRemoveRequest({ names })}
     />
   );
   const deployPane = (
@@ -143,7 +131,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
         saveDefaults.mutate(next);
       }}
       onToggleSkill={(row, cell) => {
-        if (!row.inBucket) return toast.show("먼저 왼쪽 수신함에서 버킷에 담아야 배포할 수 있습니다.");
+        if (!row.inBucket) return toast.show("아래 감지됨 목록에서 먼저 버킷에 담아야 배포할 수 있습니다.");
         if (cell.desired && !cell.direct) {
           const names = cell.viaGroups.map((id) => id.replace(/^src:[^/]+\//, "")).join(", ");
           return toast.show(`그룹(${names})으로 배포된 경로입니다. 그룹 쪽에서 끄세요.`);
@@ -152,6 +140,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       }}
       onToggleGroup={(group, targetId, on) => toggleGroupCell.mutate({ group, targetId, on })}
       onRemove={(item) => removeItem.mutate(item)}
+      onCollect={(items, intent) => setCollectRequest({ items, intent })}
       error={matrix.error ? errorText(matrix.error) : undefined}
     />
   );
@@ -198,6 +187,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       </Modal>
 
       <CollectDialog styles={styles} request={collectRequest} onClose={() => setCollectRequest(null)} />
+      <RemoveDialog styles={styles} request={removeRequest} onClose={() => setRemoveRequest(null)} />
     </DragRoot>
   );
 }

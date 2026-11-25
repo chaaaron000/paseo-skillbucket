@@ -1,7 +1,8 @@
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { CellData, GroupView, MatrixData, RowData, Scope } from "../shared/rpc.ts";
+import type { CellData, GroupView, InboxItem, MatrixData, RowData, Scope } from "../shared/rpc.ts";
+import type { CollectIntent } from "./collect-dialog.tsx";
 import { targetById } from "../shared/targets.ts";
 import { DropZone, type DragPayload } from "./drag.tsx";
 import { STATE_GLYPH, STATE_LABEL, harnessList } from "./labels.ts";
@@ -36,6 +37,7 @@ export function DeployPane({
   onToggleSkill,
   onToggleGroup,
   onRemove,
+  onCollect,
   error,
 }: {
   styles: Styles;
@@ -53,6 +55,8 @@ export function DeployPane({
   onToggleSkill(row: RowData, cell: CellData): void;
   onToggleGroup(group: string, targetId: string, on: boolean): void;
   onRemove(item: { skill?: string; group?: string }): void;
+  /** Collect or adopt skills detected in this scope's folders. */
+  onCollect(items: InboxItem[], intent: CollectIntent): void;
   error?: string;
 }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -70,7 +74,7 @@ export function DeployPane({
   const leaving = (matrix?.rows ?? []).filter(
     (row) => !row.cells.some((cell) => cell.desired) && row.cells.some((cell) => cell.state === "leftover" || cell.state === "broken"),
   );
-  const foreign = (matrix?.rows ?? []).filter((row) => row.cells.some((cell) => cell.state === "foreign")).length;
+  const detected = matrix?.inbox ?? [];
 
   /** Targets an ancestor group turns on, shown as inherited on a subgroup. */
   const inherited = (group: GroupView) => {
@@ -156,7 +160,7 @@ export function DeployPane({
 
       <DropZone id="deploy" styles={styles} onDrop={onDrop} style={{ flex: 1, borderRadius: 10, borderWidth: 1, borderColor: styles.colors.border, borderStyle: "dashed" as const }}>
         <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 8, gap: 2, paddingBottom: 24 }}>
-          {matrix && !declaredGroups.length && !directRows.length && !leaving.length ? (
+          {matrix && !declaredGroups.length && !directRows.length && !leaving.length && !detected.length ? (
             <Text style={[styles.muted, { padding: 16, textAlign: "center" as const }]}>
               왼쪽 버킷에서 스킬이나 그룹을 여기로 끌어다 놓거나 → 버튼을 누르세요.
             </Text>
@@ -206,16 +210,82 @@ export function DeployPane({
           {directRows.length ? <Section styles={styles} label="스킬" /> : null}
           {directRows.map((row) => skillRow(row, 0, `s:${row.skill}`, true))}
 
+          {detected.length ? <DetectedSection styles={styles} items={detected} onCollect={onCollect} /> : null}
+
           {leaving.length ? <Section styles={styles} label="제거 예정 (적용하면 링크를 지움)" /> : null}
           {leaving.map((row) => skillRow(row, 0, `l:${row.skill}`, false))}
 
-          {foreign ? (
-            <Text style={[styles.muted, { paddingTop: 12 }]}>
-              이 범위 경로에 버킷이 관리하지 않는 항목이 {foreign}개 있습니다. 왼쪽의 수신함(새 스킬)이나 인수 대기(이미 담은 스킬)에서 정리할 수 있습니다.
-            </Text>
-          ) : null}
         </ScrollView>
       </DropZone>
+    </View>
+  );
+}
+
+/**
+ * Skills in this scope's folders that the bucket does not manage. New ones can be collected
+ * (copied into the bucket); ones the bucket already holds can be adopted (their places become
+ * bucket links). Name clashes are only shown.
+ */
+function DetectedSection({
+  styles,
+  items,
+  onCollect,
+}: {
+  styles: Styles;
+  items: InboxItem[];
+  onCollect(items: InboxItem[], intent: CollectIntent): void;
+}) {
+  const [open, setOpen] = useState(true);
+  const fresh = items.filter((item) => item.bucketMatch === "none");
+  const held = items.filter((item) => item.bucketMatch === "same");
+  return (
+    <View style={{ gap: 4 }}>
+      <View style={[styles.row, { justifyContent: "space-between" as const, paddingTop: 10 }]}>
+        <Pressable accessibilityRole="button" accessibilityLabel="감지된 스킬 펼치기" onPress={() => setOpen(!open)}>
+          <Text style={[styles.muted, { fontWeight: "600" as const }]}>
+            {open ? "▾" : "▸"} 감지됨 · 버킷이 관리하지 않음 {items.length}
+          </Text>
+        </Pressable>
+        <View style={styles.row}>
+          {fresh.length ? <Button styles={styles} label={`새 스킬 모두 담기 (${fresh.length})`} onPress={() => onCollect(fresh, "copy")} /> : null}
+          {held.length ? <Button styles={styles} label={`담긴 스킬 모두 인수… (${held.length})`} onPress={() => onCollect(held, "adopt")} /> : null}
+        </View>
+      </View>
+      {open
+        ? items.map((item) => (
+            <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const, paddingVertical: 3 }]}>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.text} numberOfLines={1}>
+                  👻 {item.name}
+                </Text>
+                <Text style={item.bucketMatch === "different" ? styles.warning : styles.muted} numberOfLines={1}>
+                  {item.bucketMatch === "none"
+                    ? "버킷에 없음"
+                    : item.bucketMatch === "same"
+                      ? "버킷에 같은 내용 있음 · 인수하면 여기서 관리"
+                      : "⚠️ 버킷의 같은 이름과 내용이 다름"}
+                  {" · "}
+                  {item.locations.some((location) => location.kind === "dir") ? "실제 폴더" : "다른 도구의 링크"}
+                </Text>
+              </View>
+              {item.locations.map((location) => (
+                <HintPressable
+                  key={`${location.targetId}`}
+                  styles={styles}
+                  accessibilityLabel={shortPath(targetPathOf(location.targetId))}
+                  hint={`${location.kind === "dir" ? "실제 폴더" : "다른 곳을 가리키는 링크"} · ${location.path}`}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
+                  onPress={() => undefined}
+                >
+                  <Text style={{ fontSize: 12 }}>👻</Text>
+                  <Text style={[styles.muted, { fontSize: 11 }]}>{shortPath(targetPathOf(location.targetId))}</Text>
+                </HintPressable>
+              ))}
+              {item.bucketMatch === "none" ? <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} /> : null}
+              {item.bucketMatch === "same" ? <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} /> : null}
+            </View>
+          ))
+        : null}
     </View>
   );
 }

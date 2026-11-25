@@ -395,7 +395,7 @@ export const inboxLoad = defineRpc({
   output: z.object({ items: z.array(inboxItemSchema), scannedAt: z.string() }),
 });
 
-/** New inbox skills (all scopes) and pending disk actions (global), for the sidebar badge. */
+/** New skills detected and pending disk actions in the global scope, for the sidebar badge. */
 export const bucketAttention = defineRpc({
   name: "skillbucket.bucket.attention",
   input: z.object({}),
@@ -468,4 +468,23 @@ export const sourcesLink = defineRpc({
       .min(1),
   }),
   output: z.object({ results: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string().optional() })) }),
+});
+
+/**
+ * Takes skills out of the bucket (all of them when `names` is absent). Skills still deployed
+ * through a bucket link anywhere are kept and reported. Removed folders go to `.local/removed`.
+ */
+export const bucketRemove = defineRpc({
+  name: "skillbucket.bucket.remove",
+  input: z.object({ names: z.array(z.string()).optional(), dryRun: z.boolean().optional() }),
+  output: z.object({
+    results: z.array(
+      z.object({
+        name: z.string(),
+        status: z.enum(["removed", "in-use", "missing", "error"]),
+        usedAt: z.array(z.string()).optional(),
+        message: z.string().optional(),
+      }),
+    ),
+  }),
 });

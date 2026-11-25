@@ -49,6 +49,15 @@ function tiersFor(advanced?: boolean): TargetTier[] {
   return advanced ? ["default", "advanced"] : ["default"];
 }
 
+async function hasSkillFile(dir: string | undefined): Promise<boolean> {
+  if (!dir) return false;
+  try {
+    return (await readdir(dir)).some((name) => name.toLowerCase() === "skill.md");
+  } catch {
+    return false;
+  }
+}
+
 async function scanTarget(def: TargetDef, base: string): Promise<TargetSnapshot> {
   const absPath = resolveUnder(base, def.path);
   const entries = new Map<string, EntryInfo>();
@@ -58,7 +67,12 @@ async function scanTarget(def: TargetDef, base: string): Promise<TargetSnapshot>
     exists = true;
     for (const dirent of listing) {
       if (!dirent.isDirectory() && !dirent.isSymbolicLink()) continue;
-      entries.set(dirent.name, await inspectEntry(path.join(absPath, dirent.name), bucketSkillsDir()));
+      const entry = await inspectEntry(path.join(absPath, dirent.name), bucketSkillsDir());
+      // Only a folder with a SKILL.md is a skill. Others sit there too (skill-creator's
+      // "-workspace" eval folders, caches) and must not be collected. Bucket links and broken
+      // links stay, since the plan manages them.
+      if ((entry.kind === "dir" || entry.kind === "link-foreign") && !(await hasSkillFile(entry.realPath))) continue;
+      entries.set(dirent.name, entry);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -200,21 +214,20 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
   };
 }
 
-let attentionCache: { at: number; key: string; value: { inbox: number; pending: number } } | undefined;
+let attentionCache: { at: number; value: { inbox: number; pending: number } } | undefined;
 
 /**
- * New inbox skills across every scope, and pending disk actions in the global scope, for the
- * sidebar badge. Cached briefly: the badge polls, and a full scan touches every project.
+ * New skills detected in the global folders and pending disk actions there, for the sidebar
+ * badge. Cached briefly because the badge polls.
  */
-export async function attention(scopes: LabeledScope[]): Promise<{ inbox: number; pending: number }> {
+export async function attention(): Promise<{ inbox: number; pending: number }> {
   if (!bucketExists()) return { inbox: 0, pending: 0 };
-  const key = scopes.map((value) => JSON.stringify(value.scope)).join("|");
-  if (attentionCache && attentionCache.key === key && Date.now() - attentionCache.at < 30_000) return attentionCache.value;
+  if (attentionCache && Date.now() - attentionCache.at < 30_000) return attentionCache.value;
   const scanned = await scanScope(await resolveScope({ kind: "global" }), true);
   const { actions } = planFor(scanned);
-  const inbox = await inboxAcross(scopes);
+  const { inbox } = await buildInbox(scanned, "전역");
   const value = { inbox: inbox.filter((item) => item.bucketMatch === "none").length, pending: actions.length };
-  attentionCache = { at: Date.now(), key, value };
+  attentionCache = { at: Date.now(), value };
   return value;
 }
 

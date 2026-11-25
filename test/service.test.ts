@@ -295,3 +295,42 @@ test("the inbox spans global and projects; one source in both is one item, colle
   assert.ok(existsSync(path.join(shared, "SKILL.md")), "the other tool's copy is untouched");
   assert.equal((await inboxAcross(scopes)).filter((item) => ["both-places", "only-here"].includes(item.name)).length, 0);
 });
+
+test("removing from the bucket keeps deployed skills and moves the rest to .local/removed", async () => {
+  const { removeFromBucket } = await import("../server/remove.ts");
+  const { readGroups } = await import("../server/bucket.ts");
+  const { saveGroup } = await import("../server/groups.ts");
+  const { addToScope } = await import("../server/service.ts");
+  await writeSkill(path.join(bucket, "skills", "keep-deployed"), "deployed");
+  await writeSkill(path.join(bucket, "skills", "drop-me"), "not deployed");
+  await saveGroup("rm-test", ["keep-deployed", "drop-me"]);
+  await addToScope(global, { skill: "keep-deployed" });
+  await addToScope(global, { skill: "drop-me" });
+  // Only keep-deployed gets real links; drop-me is declared but never applied.
+  const { createLink } = await import("../server/links.ts");
+  await createLink(path.join(bucket, "skills", "keep-deployed"), path.join(home, ".claude", "skills", "keep-deployed"));
+
+  const scopes = [{ scope: global, label: "전역" }];
+  const preview = await removeFromBucket(["keep-deployed", "drop-me", "never-there"], scopes, true);
+  assert.deepEqual(preview.map((result) => `${result.name}:${result.status}`), ["keep-deployed:in-use", "drop-me:removed", "never-there:missing"]);
+  assert.ok(existsSync(path.join(bucket, "skills", "drop-me")), "a dry run moves nothing");
+
+  const results = await removeFromBucket(["keep-deployed", "drop-me"], scopes);
+  assert.deepEqual(results.find((result) => result.name === "keep-deployed")?.usedAt, ["전역 · .claude/skills"]);
+  assert.equal(existsSync(path.join(bucket, "skills", "drop-me")), false);
+  const trash = await readdir(path.join(bucket, ".local", "removed"));
+  assert.ok(existsSync(path.join(bucket, ".local", "removed", trash[0], "drop-me", "SKILL.md")));
+  assert.deepEqual((await readGroups())["rm-test"], ["keep-deployed"]);
+  assert.doesNotMatch(await readFile(path.join(bucket, "global.toml"), "utf8"), /drop-me/);
+  assert.ok(existsSync(path.join(bucket, "skills", "keep-deployed", "SKILL.md")));
+});
+
+test("folders without a SKILL.md are not skills and never reach the inbox", async () => {
+  const { inboxAcross } = await import("../server/service.ts");
+  const workspace = path.join(home, ".claude", "skills", "my-skill-workspace", "iteration-1");
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, "evals.json"), "{}");
+  const inbox = await inboxAcross([{ scope: global, label: "전역" }]);
+  assert.ok(!inbox.some((item) => item.name === "my-skill-workspace"));
+  assert.ok(!(await loadMatrix(global)).rows.some((row) => row.skill === "my-skill-workspace"));
+});

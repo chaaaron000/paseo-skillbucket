@@ -162,3 +162,11 @@ export async function recordSkillMeta(skill: string, meta: SkillMeta): Promise<v
   skills[skill] = { ...skills[skill], ...meta };
   await writeToml(file, { ...data, skills });
 }
+
+export async function forgetSkillMeta(names: string[]): Promise<void> {
+  const file = path.join(bucketRoot(), "bucket.toml");
+  const data = await readToml(file);
+  const skills = { ...((data.skills ?? {}) as Record<string, SkillMeta>) };
+  for (const name of names) delete skills[name];
+  await writeToml(file, { ...data, skills });
+}
