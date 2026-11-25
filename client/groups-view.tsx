@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { groupDelete, groupSave, groupsList } from "../shared/rpc.ts";
-import { Button, errorText, type Styles } from "./ui.tsx";
+import { Button, errorText, useRememberedSet, type Styles } from "./ui.tsx";
 
 type GroupEntry = RpcOutput<typeof groupsList>["groups"][number];
 
@@ -25,7 +25,7 @@ export function GroupsView({ styles }: { styles: Styles }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [filter, setFilter] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useRememberedSet("groups-view");
 
   const groups = useQuery({ queryKey: ["groups"], queryFn: () => list({}) });
   const refresh = () => {

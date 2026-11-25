@@ -5,7 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import type { groupsList, MatrixData } from "../shared/rpc.ts";
 import { DiscoverDialog } from "./discover-dialog.tsx";
 import { useDraggable, type DragPayload } from "./drag.tsx";
-import { Button, type Styles } from "./ui.tsx";
+import { Button, useRememberedSet, type Styles } from "./ui.tsx";
 
 type GroupsData = RpcOutput<typeof groupsList>;
 type GroupEntry = GroupsData["groups"][number];
@@ -36,7 +36,7 @@ export function BucketPane({
   onRescan(): void;
 }) {
   const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useRememberedSet("bucket-tree");
   const [discovering, setDiscovering] = useState(false);
   const toggle = (id: string) => {
     const next = new Set(open);

@@ -220,3 +220,26 @@ export function HintPressable({
     </View>
   );
 }
+
+/** Remembered per key for as long as the app runs, so leaving a screen and coming back keeps it. */
+const rememberedSets = new Map<string, Set<string>>();
+
+/**
+ * A set of ids (open tree nodes, folded sections) that outlives the component: state kept in a
+ * component resets whenever the user navigates away and back.
+ */
+export function useRememberedSet(key: string): [Set<string>, (next: Set<string>) => void] {
+  const [value, setValue] = useState<Set<string>>(() => rememberedSets.get(key) ?? new Set());
+  const update = (next: Set<string>) => {
+    rememberedSets.set(key, next);
+    setValue(next);
+  };
+  return [value, update];
+}
+
+/** One remembered flag, for a single foldable section. */
+export function useRememberedFlag(key: string, initial: boolean): [boolean, (next: boolean) => void] {
+  const [set, setSet] = useRememberedSet(`flag:${key}`);
+  const value = set.has("set") ? set.has("on") : initial;
+  return [value, (next: boolean) => setSet(new Set(next ? ["set", "on"] : ["set"]))];
+}

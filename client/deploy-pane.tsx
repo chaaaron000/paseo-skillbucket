@@ -6,7 +6,7 @@ import type { CollectIntent } from "./collect-dialog.tsx";
 import { targetById } from "../shared/targets.ts";
 import { DropZone, type DragPayload } from "./drag.tsx";
 import { STATE_GLYPH, STATE_LABEL, harnessList } from "./labels.ts";
-import { Button, Dropdown, HintPressable, type Styles } from "./ui.tsx";
+import { Button, Dropdown, HintPressable, useRememberedFlag, useRememberedSet, type Styles } from "./ui.tsx";
 
 export interface ScopeOption {
   key: string;
@@ -59,7 +59,7 @@ export function DeployPane({
   onCollect(items: InboxItem[], intent: CollectIntent): void;
   error?: string;
 }) {
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useRememberedSet("deploy-open");
   const toggle = (key: string) => {
     const next = new Set(open);
     if (next.has(key)) next.delete(key);
@@ -77,7 +77,7 @@ export function DeployPane({
   const detected = matrix?.inbox ?? [];
   const sections = groupBySource(directRows, matrix?.groups ?? []);
   // Source sections start open; a click folds one away.
-  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const [folded, setFolded] = useRememberedSet("deploy-folded");
   const fold = (key: string) => {
     const next = new Set(folded);
     if (next.has(key)) next.delete(key);
@@ -284,7 +284,7 @@ function DetectedSection({
   items: InboxItem[];
   onCollect(items: InboxItem[], intent: CollectIntent): void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useRememberedFlag("deploy-detected", true);
   const fresh = items.filter((item) => item.bucketMatch === "none");
   const held = items.filter((item) => item.bucketMatch === "same");
   return (
