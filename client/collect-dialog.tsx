@@ -42,12 +42,10 @@ const shortPath = (targetId: string) => targetById(targetId)?.path.replace(/\/sk
 /** Confirms collecting or adopting inbox skills, previewing every change per folder first. */
 export function CollectDialog({
   styles,
-  scope,
   request,
   onClose,
 }: {
   styles: Styles;
-  scope: Scope;
   request: { items: InboxItem[]; intent: CollectIntent } | null;
   onClose(): void;
 }) {
@@ -59,18 +57,23 @@ export function CollectDialog({
   const items = request
     ? request.items.flatMap((item) =>
         // Copying needs one place to copy from; adopting touches every place the skill shows up.
-        (mode === "copy" ? item.locations.slice(0, 1) : item.locations).map(({ targetId }) => ({ targetId, name: item.name })),
+        (mode === "copy" ? item.locations.slice(0, 1) : item.locations).map(({ scope, targetId }) => ({ scope, targetId, name: item.name })),
       )
     : [];
+  // Results name their scope; show it the way the inbox does.
+  const labels = new Map<string, string>();
+  for (const item of request?.items ?? []) for (const location of item.locations) labels.set(JSON.stringify(location.scope), location.scopeLabel);
+  const scopeLabel = (scope: Scope) => labels.get(JSON.stringify(scope)) ?? (scope.kind === "global" ? "전역" : scope.root);
+  const manyScopes = labels.size > 1;
 
   const preview = useQuery({
-    queryKey: ["collect-preview", scope, mode, items],
-    queryFn: () => collect({ scope, items, mode, dryRun: true }),
+    queryKey: ["collect-preview", mode, items],
+    queryFn: () => collect({ items, mode, dryRun: true }),
     enabled: request !== null && items.length > 0,
     staleTime: 0,
   });
   const run = useMutation({
-    mutationFn: () => collect({ scope, items, mode }),
+    mutationFn: () => collect({ items, mode }),
     onSuccess: ({ results }) => {
       const bad = results.filter((result) => result.status === "error" || result.status === "conflict");
       if (bad.length) toast.error(`${bad.length}건 실패. 예: ${bad[0].name} — ${bad[0].message ?? bad[0].status}`);
@@ -86,7 +89,7 @@ export function CollectDialog({
   const byFolder = new Map<string, Map<Result["status"], number>>();
   for (const result of results) {
     if (result.status === "error" || result.status === "conflict") continue;
-    const folder = shortPath(result.targetId);
+    const folder = manyScopes ? `${scopeLabel(result.scope)} · ${shortPath(result.targetId)}` : shortPath(result.targetId);
     const counts = byFolder.get(folder) ?? new Map();
     counts.set(result.status, (counts.get(result.status) ?? 0) + 1);
     byFolder.set(folder, counts);
@@ -98,8 +101,9 @@ export function CollectDialog({
   // skill from a harness that reads no other folder the skill stays in.
   const harnessesOf = (targetIds: string[]) => new Set(targetIds.flatMap((id) => targetById(id)?.harnesses ?? []));
   const lost = new Map<string, number>();
-  for (const name of new Set(results.map((result) => result.name))) {
-    const mine = results.filter((result) => result.name === name);
+  // Global and each project are separate places a harness looks, so compare within one scope.
+  for (const key of new Set(results.map((result) => `${result.name}::${JSON.stringify(result.scope)}`))) {
+    const mine = results.filter((result) => `${result.name}::${JSON.stringify(result.scope)}` === key);
     const before = harnessesOf(mine.filter((result) => result.status !== "deployed").map((result) => result.targetId));
     const after = harnessesOf(
       mine.filter((result) => ["adopted", "deployed", "skipped", "imported", "already-in-bucket", "conflict", "error"].includes(result.status)).map((result) => result.targetId),
@@ -164,7 +168,7 @@ export function CollectDialog({
             ) : null}
             {problems.slice(0, 20).map((result) => (
               <Text key={`${result.name}:${result.targetId}`} style={styles.warning}>
-                ⚠️ {result.name} ({shortPath(result.targetId)}): {result.message ?? VERB[result.status]}
+                ⚠️ {result.name} ({manyScopes ? `${scopeLabel(result.scope)} · ` : ""}{shortPath(result.targetId)}): {result.message ?? VERB[result.status]}
               </Text>
             ))}
             {problems.length > 20 ? <Text style={styles.muted}>…외 {problems.length - 20}건</Text> : null}

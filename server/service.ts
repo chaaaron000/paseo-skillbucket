@@ -93,9 +93,14 @@ function planFor(scanned: Scanned) {
   return plan({ bucketSkills: scanned.bucketSkills, desired, targets: scanned.columns, bucketSkillsDir: bucketSkillsDir() });
 }
 
-async function buildInbox(scanned: Scanned): Promise<{ inbox: InboxItem[]; external: MatrixData["external"] }> {
-  const groups = new Map<string, InboxItem>();
-  const external: MatrixData["external"] = [];
+export interface LabeledScope {
+  scope: RpcScope;
+  /** "전역" or the project's name, shown next to each place a skill was found. */
+  label: string;
+}
+
+/** Adds one scanned scope's foreign entries to `groups`, keyed by name and real folder. */
+function gatherInbox(scanned: Scanned, label: string, groups: Map<string, InboxItem>, external: MatrixData["external"]): void {
   for (const target of scanned.all) {
     for (const [name, entry] of target.entries) {
       const owner = managedBy(target.def.id, name, entry.kind);
@@ -104,21 +109,49 @@ async function buildInbox(scanned: Scanned): Promise<{ inbox: InboxItem[]; exter
         continue;
       }
       if ((entry.kind !== "link-foreign" && entry.kind !== "dir") || !entry.realPath) continue;
-      // Same name and same real folder: one skill shown in several places.
+      // Same name and same real folder: one skill shown in several places, possibly in several scopes.
       const key = `${name}::${process.platform === "win32" ? entry.realPath.toLowerCase() : entry.realPath}`;
       let item = groups.get(key);
       if (!item) groups.set(key, (item = { name, source: entry.realPath, locations: [], bucketMatch: "none" }));
-      item.locations.push({ targetId: target.def.id, path: entry.path, kind: entry.kind });
+      item.locations.push({ targetId: target.def.id, path: entry.path, kind: entry.kind, scope: scanned.resolved.scope, scopeLabel: label });
     }
   }
+}
+
+/** Compares each gathered skill with the bucket's skill of the same name. */
+async function finishInbox(groups: Map<string, InboxItem>): Promise<InboxItem[]> {
+  const known = new Set(await listBucketSkills());
   const meta = await readSkillMeta();
   const inbox = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
   for (const item of inbox) {
-    if (!scanned.bucketSkills.has(item.name)) continue;
-    const known = meta[item.name]?.hash ?? (await computedHash(bucketSkillDir(item.name)));
-    item.bucketMatch = (await computedHash(item.source).catch(() => "")) === known ? "same" : "different";
+    if (!known.has(item.name)) continue;
+    const hash = meta[item.name]?.hash ?? (await computedHash(bucketSkillDir(item.name)));
+    item.bucketMatch = (await computedHash(item.source).catch(() => "")) === hash ? "same" : "different";
   }
-  return { inbox, external };
+  return inbox;
+}
+
+async function buildInbox(scanned: Scanned, label: string): Promise<{ inbox: InboxItem[]; external: MatrixData["external"] }> {
+  const groups = new Map<string, InboxItem>();
+  const external: MatrixData["external"] = [];
+  gatherInbox(scanned, label, groups, external);
+  return { inbox: await finishInbox(groups), external };
+}
+
+/**
+ * The inbox across scopes: the global folders and every given project, scanned together so a
+ * skill sitting in several places is one item. A scope that fails to scan is skipped.
+ */
+export async function inboxAcross(scopes: LabeledScope[]): Promise<InboxItem[]> {
+  const groups = new Map<string, InboxItem>();
+  for (const { scope, label } of scopes) {
+    try {
+      gatherInbox(await scanScope(await resolveScope(scope), true), label, groups, []);
+    } catch (error) {
+      console.error(`[skillbucket] could not scan ${label}:`, error);
+    }
+  }
+  return finishInbox(groups);
 }
 
 export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<MatrixData> {
@@ -126,7 +159,7 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
   const scanned = await scanScope(resolved, advanced);
   const { rows } = planFor(scanned);
   for (const row of rows) if (row.inBucket) row.description = await readDescription(row.skill);
-  const { inbox, external } = await buildInbox(scanned);
+  const { inbox, external } = await buildInbox(scanned, scope.kind === "global" ? "전역" : path.basename(resolved.base));
   const groups = scanned.groupDefs.map((def) => {
       const skills = scanned.groups[def.id] ?? [];
       const declared = scanned.deploy.deploy.find((entry) => entry.group === def.id)?.targets ?? [];
@@ -167,13 +200,27 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
   };
 }
 
-/** Global inbox size and pending disk actions, for the sidebar badge. */
-export async function attention(): Promise<{ inbox: number; pending: number }> {
+let attentionCache: { at: number; key: string; value: { inbox: number; pending: number } } | undefined;
+
+/**
+ * New inbox skills across every scope, and pending disk actions in the global scope, for the
+ * sidebar badge. Cached briefly: the badge polls, and a full scan touches every project.
+ */
+export async function attention(scopes: LabeledScope[]): Promise<{ inbox: number; pending: number }> {
   if (!bucketExists()) return { inbox: 0, pending: 0 };
+  const key = scopes.map((value) => JSON.stringify(value.scope)).join("|");
+  if (attentionCache && attentionCache.key === key && Date.now() - attentionCache.at < 30_000) return attentionCache.value;
   const scanned = await scanScope(await resolveScope({ kind: "global" }), true);
   const { actions } = planFor(scanned);
-  const { inbox } = await buildInbox(scanned);
-  return { inbox: inbox.filter((item) => item.bucketMatch !== "same").length, pending: actions.length };
+  const inbox = await inboxAcross(scopes);
+  const value = { inbox: inbox.filter((item) => item.bucketMatch === "none").length, pending: actions.length };
+  attentionCache = { at: Date.now(), key, value };
+  return value;
+}
+
+/** Drops the cached badge counts after something changed on disk. */
+export function forgetAttention(): void {
+  attentionCache = undefined;
 }
 
 /** Plans over every deployable target, whether or not the screen shows advanced ones. */
@@ -420,6 +467,23 @@ export async function collect(
     await writeDeployFile(resolved.deployFile, file);
     if (resolved.kind === "project") await refreshGitExclude(resolved);
   }
+  return results;
+}
+
+/** Collects places in several scopes: one `collect` per scope, global first. */
+export async function collectAcross(items: { scope: RpcScope; targetId: string; name: string }[], mode: CollectMode, dryRun = false) {
+  const byScope = new Map<string, { scope: RpcScope; items: { targetId: string; name: string }[] }>();
+  for (const { scope, targetId, name } of items) {
+    const key = JSON.stringify(scope);
+    if (!byScope.has(key)) byScope.set(key, { scope, items: [] });
+    byScope.get(key)!.items.push({ targetId, name });
+  }
+  const ordered = [...byScope.values()].sort((a, b) => Number(a.scope.kind !== "global") - Number(b.scope.kind !== "global"));
+  const results = [];
+  for (const { scope, items: scoped } of ordered) {
+    for (const result of await collect(scope, scoped, mode, dryRun)) results.push({ ...result, scope });
+  }
+  if (!dryRun) forgetAttention();
   return results;
 }
 

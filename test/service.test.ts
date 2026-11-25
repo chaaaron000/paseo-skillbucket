@@ -258,3 +258,40 @@ test("two different skills with one name in one batch: the second is a conflict,
   assert.ok(existsSync(path.join(second, "SKILL.md")), "the conflicting folder stays where it was");
   assert.match(await readFile(path.join(bucket, "skills", "twin", "SKILL.md"), "utf8"), /first twin/);
 });
+
+test("the inbox spans global and projects; one source in both is one item, collected per scope", async () => {
+  const { inboxAcross, collectAcross } = await import("../server/service.ts");
+  const { createLink } = await import("../server/links.ts");
+  const project = path.join(scratch, "projects", "game");
+  await mkdir(project, { recursive: true });
+  const shared = path.join(scratch, "other-tool", "both-places");
+  await writeSkill(shared, "linked globally and in a project");
+  await createLink(shared, path.join(home, ".claude", "skills", "both-places"));
+  await createLink(shared, path.join(project, ".claude", "skills", "both-places"));
+  await writeSkill(path.join(project, ".agents", "skills", "only-here"), "only in the project");
+
+  const scopes = [
+    { scope: global, label: "전역" },
+    { scope: { kind: "project" as const, root: project }, label: "game" },
+  ];
+  const inbox = await inboxAcross(scopes);
+  const both = inbox.find((item) => item.name === "both-places")!;
+  assert.deepEqual(both.locations.map((location) => location.scopeLabel).sort(), ["game", "전역"]);
+  assert.ok(inbox.some((item) => item.name === "only-here" && item.locations[0].scopeLabel === "game"));
+
+  const items = [...both.locations, ...inbox.find((item) => item.name === "only-here")!.locations].map((location) => ({
+    scope: location.scope,
+    targetId: location.targetId,
+    name: inbox.find((item) => item.locations.includes(location))!.name,
+  }));
+  const results = await collectAcross(items, "consolidate");
+  assert.ok(results.every((result) => result.status !== "error" && result.status !== "conflict"), JSON.stringify(results));
+  const kind = (base: string, folder: string, name: string) =>
+    inspectEntry(path.join(base, ...folder.split("/"), name), path.join(bucket, "skills")).then((entry) => entry.kind);
+  assert.equal(await kind(home, ".claude/skills", "both-places"), "link-bucket");
+  assert.equal(await kind(project, ".claude/skills", "both-places"), "link-bucket");
+  assert.equal(await kind(project, ".agents/skills", "both-places"), "link-bucket");
+  assert.equal(await kind(project, ".agents/skills", "only-here"), "link-bucket");
+  assert.ok(existsSync(path.join(shared, "SKILL.md")), "the other tool's copy is untouched");
+  assert.equal((await inboxAcross(scopes)).filter((item) => ["both-places", "only-here"].includes(item.name)).length, 0);
+});

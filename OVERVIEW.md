@@ -14,7 +14,7 @@ Every state on screen comes from reading the disk again: deployed, off, waiting 
 
 - From a remote source: a GitHub `owner/repo`, a repository or subfolder URL, or a pinned tag or commit. The plugin runs the vercel-labs `skills` CLI (`npx skills@1.9.0`, telemetry off) into a temporary folder, shows each skill with its files that can run code, and copies only the ones you pick into the bucket. Several skills from one source can become a group. Requires Node.js 22.20 or later and `npx` on the daemon's PATH.
 - From a local folder.
-- From the inbox: skills that other tools installed, or that you wrote by hand, are listed there. Collecting copies them into the bucket. Adopting also replaces every place they show up with a link to the bucket; real folders are moved to `~/.skillbucket/.local/adopted-backup` first. Skills that another system manages, such as Paseo's own skills and claude.ai synced skills, are left alone.
+- From the inbox: skills that other tools installed, or that you wrote by hand, in the global folders or in any Paseo project, are listed there with where they were found. Collecting copies them into the bucket. Adopting also replaces every place they show up with a link to the bucket; real folders are moved to `~/.skillbucket/.local/adopted-backup` first. Skills that another system manages, such as Paseo's own skills and claude.ai synced skills, are left alone.
 
 Skills with a recorded source can be checked for updates. Updating replaces the bucket copy, so every deployed link sees the new version.
 

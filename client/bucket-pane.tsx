@@ -21,12 +21,15 @@ export function BucketPane({
   styles,
   groups,
   matrix,
+  inbox,
   onDeploy,
   onCollect,
 }: {
   styles: Styles;
   groups: GroupsData | undefined;
   matrix: MatrixData | undefined;
+  /** Skills found outside the bucket, across every scope. */
+  inbox: InboxItem[];
   onDeploy(payload: DragPayload): void;
   onCollect(items: InboxItem[], intent: CollectIntent): void;
 }) {
@@ -94,7 +97,6 @@ export function BucketPane({
 
   const sources = childrenOf(undefined, "source");
   const mine = childrenOf(undefined, "user");
-  const inbox = matrix?.inbox ?? [];
   const unsourced = (groups?.skills ?? []).filter((skill) => !skill.repo).map((skill) => skill.name);
   return (
     <View style={{ flex: 1, gap: 8 }}>
@@ -146,6 +148,11 @@ export function BucketPane({
       <DiscoverDialog styles={styles} open={discovering} unsourced={unsourced} onClose={() => setDiscovering(false)} />
     </View>
   );
+}
+
+/** Where an inbox skill was found: "전역", project names. */
+function scopesOf(item: InboxItem): string {
+  return [...new Set(item.locations.map((location) => location.scopeLabel))].join(", ");
 }
 
 function groupPayload(group: GroupEntry): DragPayload {
@@ -285,7 +292,7 @@ function InboxSection({
                       {item.bucketMatch === "different" ? <Text style={styles.warning}> ⚠️ 버킷의 같은 이름과 내용이 다름</Text> : null}
                     </Text>
                     <Text style={styles.muted} numberOfLines={1}>
-                      {item.locations.length}곳 · {item.source}
+                      {scopesOf(item)} · {item.locations.length}곳 · {item.source}
                     </Text>
                   </View>
                   {item.bucketMatch === "none" ? (
@@ -322,7 +329,7 @@ function InboxSection({
                       {item.name}
                     </Text>
                     <Text style={styles.muted} numberOfLines={1}>
-                      {item.locations.length}곳 · {item.source}
+                      {scopesOf(item)} · {item.locations.length}곳 · {item.source}
                     </Text>
                   </View>
                   <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} />

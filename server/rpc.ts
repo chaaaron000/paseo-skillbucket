@@ -1,4 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+
+type PaseoApi = Parameters<Parameters<PluginServerContext["handle"]>[1]>[1]["paseo"];
 import {
   bucketAttention,
   bucketCreate,
@@ -20,6 +22,7 @@ import {
   updatesApply,
   updatesCheck,
   inboxCollect,
+  inboxLoad,
   matrixLoad,
   projectLink,
   scopesList,
@@ -52,13 +55,29 @@ import {
   addToScope,
   applyScope,
   attention,
-  collect,
+  collectAcross,
+  inboxAcross,
+  type LabeledScope,
   loadMatrix,
   planScope,
   removeFromScope,
   setDefaultTargets,
   toggleDeploy,
 } from "./service.ts";
+
+/** Global plus every Paseo project whose folder exists, labeled for display. */
+async function allScopes(paseo: PaseoApi): Promise<LabeledScope[]> {
+  const { projects } = await paseo.projects.list();
+  return [
+    { scope: { kind: "global" }, label: "전역" },
+    ...projects
+      .filter((project) => existsSync(project.projectRootPath))
+      .map((project) => ({
+        scope: { kind: "project" as const, root: project.projectRootPath },
+        label: project.projectCustomName || project.projectDisplayName,
+      })),
+  ];
+}
 
 async function info() {
   return {
@@ -72,7 +91,12 @@ async function info() {
 export function registerRpcs(server: PluginServerContext): void {
   server.handle(bucketInfo, info);
 
-  server.handle(bucketAttention, () => attention());
+  server.handle(bucketAttention, async (_input, { paseo }) => attention(await allScopes(paseo)));
+
+  server.handle(inboxLoad, async (_input, { paseo }) => ({
+    items: await inboxAcross(await allScopes(paseo)),
+    scannedAt: new Date().toISOString(),
+  }));
 
   server.handle(bucketCreate, async () => {
     await createBucket();
@@ -216,5 +240,5 @@ export function registerRpcs(server: PluginServerContext): void {
     return { results };
   });
 
-  server.handle(inboxCollect, async ({ scope, items, mode, dryRun }) => ({ results: await collect(scope, items, mode, dryRun) }));
+  server.handle(inboxCollect, async ({ items, mode, dryRun }) => ({ results: await collectAcross(items, mode, dryRun) }));
 }

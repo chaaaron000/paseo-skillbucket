@@ -12,6 +12,7 @@ import {
   deployToggle,
   deployToggleGroup,
   groupsList,
+  inboxLoad,
   matrixLoad,
   scopesList,
   type InboxItem,
@@ -41,6 +42,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
   const [collectRequest, setCollectRequest] = useState<{ items: InboxItem[]; intent: CollectIntent } | null>(null);
 
   const listGroups = useRpc(groupsList);
+  const loadInbox = useRpc(inboxLoad);
   const listScopes = useRpc(scopesList);
   const loadMatrix = useRpc(matrixLoad);
   const add = useRpc(deployAdd);
@@ -69,6 +71,17 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
 
   const matrixKey = ["matrix", scope, advanced];
   const matrix = useQuery({ queryKey: matrixKey, queryFn: () => loadMatrix({ scope, advanced }) });
+  // The inbox covers global and every project at once, whatever scope the right pane shows.
+  const inbox = useQuery({ queryKey: ["inbox"], queryFn: () => loadInbox({}) });
+  const inboxItems = useMemo(() => {
+    const items = inbox.data?.items ?? [];
+    if (!lockedScope) return items;
+    // A workspace panel shows only what lies in its own project.
+    const key = JSON.stringify(lockedScope);
+    return items
+      .map((item) => ({ ...item, locations: item.locations.filter((location) => JSON.stringify(location.scope) === key) }))
+      .filter((item) => item.locations.length);
+  }, [inbox.data, lockedScope]);
   const plan = useQuery({ queryKey: ["plan", scope], queryFn: () => getPlan({ scope }), enabled: planOpen, staleTime: 0 });
 
   const refresh = () => void queryClient.invalidateQueries();
@@ -102,6 +115,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       styles={styles}
       groups={groups.data}
       matrix={data}
+      inbox={inboxItems}
       onDeploy={(payload) => addItem.mutate(payload)}
       onCollect={(items, intent) => setCollectRequest({ items, intent })}
     />
@@ -178,7 +192,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
         </Modal.Content>
       </Modal>
 
-      <CollectDialog styles={styles} scope={scope} request={collectRequest} onClose={() => setCollectRequest(null)} />
+      <CollectDialog styles={styles} request={collectRequest} onClose={() => setCollectRequest(null)} />
     </DragRoot>
   );
 }

@@ -64,7 +64,17 @@ const inboxItemSchema = z.object({
   name: z.string(),
   /** Where the content really lives; locations that resolve here are grouped. */
   source: z.string(),
-  locations: z.array(z.object({ targetId: z.string(), path: z.string(), kind: z.enum(["link-foreign", "dir"]) })),
+  /** Every place the skill shows up, across scopes: the whole inbox covers global and every project. */
+  locations: z.array(
+    z.object({
+      targetId: z.string(),
+      path: z.string(),
+      kind: z.enum(["link-foreign", "dir"]),
+      scope: scopeSchema,
+      /** "전역" or the project's name. */
+      scopeLabel: z.string(),
+    }),
+  ),
   /** Compared with the bucket's skill of the same name. */
   bucketMatch: z.enum(["none", "same", "different"]),
 });
@@ -249,11 +259,11 @@ export const deployApply = defineRpc({
 export const inboxCollect = defineRpc({
   name: "skillbucket.inbox.collect",
   input: z.object({
-    scope: scopeSchema,
-    items: z.array(z.object({ targetId: z.string(), name: z.string() })).min(1),
+    /** Each place to collect from, with the scope it lies in; scopes are handled one by one. */
+    items: z.array(z.object({ scope: scopeSchema, targetId: z.string(), name: z.string() })).min(1),
     /**
      * copy: originals stay. adopt: each original becomes a bucket link. consolidate: bucket links
-     * only in the scope's default folders, the skill cleared from every other folder.
+     * only in each scope's default folders, the skill cleared from every other folder there.
      */
     mode: z.enum(["copy", "adopt", "consolidate"]),
     /** Report what would happen without changing anything. */
@@ -264,6 +274,7 @@ export const inboxCollect = defineRpc({
       z.object({
         name: z.string(),
         targetId: z.string(),
+        scope: scopeSchema,
         status: z.enum(["imported", "already-in-bucket", "conflict", "adopted", "removed", "deployed", "skipped", "error"]),
         message: z.string().optional(),
       }),
@@ -377,7 +388,14 @@ export const updatesApply = defineRpc({
   output: z.object({ results: z.array(commitResultSchema) }),
 });
 
-/** What needs the user's attention in the global scope, for the sidebar badge. */
+/** Skills found outside the bucket, in the global folders and every Paseo project at once. */
+export const inboxLoad = defineRpc({
+  name: "skillbucket.inbox.load",
+  input: z.object({}),
+  output: z.object({ items: z.array(inboxItemSchema), scannedAt: z.string() }),
+});
+
+/** New inbox skills (all scopes) and pending disk actions (global), for the sidebar badge. */
 export const bucketAttention = defineRpc({
   name: "skillbucket.bucket.attention",
   input: z.object({}),
