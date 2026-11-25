@@ -35,8 +35,9 @@ import {
   readDeployFile,
   readDescription,
   readGroups,
+  readSkillMeta,
 } from "./bucket.ts";
-import { deleteGroup, saveGroup, toggleGroupDeploy } from "./groups.ts";
+import { deleteGroup, loadGroupDefs, saveGroup, toggleGroupDeploy } from "./groups.ts";
 import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from "./importer.ts";
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
@@ -126,10 +127,22 @@ export function registerRpcs(server: PluginServerContext): void {
   });
 
   server.handle(groupsList, async () => {
-    const groups = await readGroups();
+    const names = await listBucketSkills();
+    const { defs, members } = await loadGroupDefs(names);
+    const meta = await readSkillMeta();
     const skills = [];
-    for (const name of await listBucketSkills()) skills.push({ name, description: await readDescription(name) });
-    return { groups: Object.entries(groups).map(([name, members]) => ({ name, skills: members })), skills };
+    for (const name of names) skills.push({ name, description: await readDescription(name), repo: meta[name]?.repo });
+    return {
+      groups: defs.map((def) => ({
+        name: def.id,
+        label: def.label,
+        kind: def.kind,
+        parent: def.parent,
+        own: def.own,
+        skills: members[def.id] ?? [],
+      })),
+      skills,
+    };
   });
 
   server.handle(groupSave, async ({ name, skills, renameFrom }) => {
@@ -149,8 +162,8 @@ export function registerRpcs(server: PluginServerContext): void {
 
   server.handle(importStage, ({ kind, source }) => (kind === "remote" ? stageRemote(source) : stageLocal(source)));
 
-  server.handle(importCommit, async ({ stageId, names, group }) => ({
-    results: await commitStage(stageId, names, group?.trim() || undefined),
+  server.handle(importCommit, async ({ stageId, names, group, replace }) => ({
+    results: await commitStage(stageId, names, { group: group?.trim() || undefined, replace }),
   }));
 
   server.handle(importDiscard, async ({ stageId }) => {
@@ -164,7 +177,7 @@ export function registerRpcs(server: PluginServerContext): void {
     const byStage = new Map<string, string[]>();
     for (const { stageId, name } of items) byStage.set(stageId, [...(byStage.get(stageId) ?? []), name]);
     const results = [];
-    for (const [stageId, names] of byStage) results.push(...(await commitStage(stageId, names, undefined, true)));
+    for (const [stageId, names] of byStage) results.push(...(await commitStage(stageId, names, { replace: names, keepStage: true })));
     return { results };
   });
 

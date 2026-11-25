@@ -14,6 +14,8 @@
 | 수신함: 원본 기준 묶음, 담기 / 담고 인수 | 완료 | `server/service.ts` `collect` |
 | 외부 lock 파일에서 출처 복구 | 완료 | `readSkillLocks` |
 | 그룹 편집, 그룹 행, 그룹 단위 배포 | 완료 | `server/groups.ts`, `client/groups-view.tsx` |
+| 출처 그룹(저장소별 자동) + 폴더 기반 하위 그룹, 내 그룹의 `/` 하위 그룹 | 완료 | `server/sources.ts` |
+| 출처 연결: 저장소를 다시 받아 해시가 같은 스킬에 출처 기록 | 완료 | `commitStage` (`linked`) |
 | Git Sync, 충돌 시 중단, 원격 버전 받기, 복원 | 완료 | `server/sync.ts`, `client/sync-view.tsx` |
 | 프로젝트 배포를 버킷에 저장, 적용 대기 표시, 폴더 연결 | 완료 | `server/project-id.ts` |
 | Worktree 훅, `.git/info/exclude` 관리 | 완료 | `index.server.ts` |

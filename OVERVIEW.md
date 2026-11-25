@@ -18,7 +18,11 @@ Skills with a recorded source can be checked for updates. Updating replaces the 
 
 ## Groups
 
-A group is a set of skills deployed together. One skill can be in several groups, and it stays deployed while any of them wants it.
+A group is a set of skills deployed together. One skill can be in several groups, and it stays deployed while any of them wants it. Turning on a group also deploys its subgroups.
+
+- Source groups are made automatically from where skills came from: one per repository, with a subgroup for each folder inside it, such as `godot` and `unity` in a repository that keeps `skills/godot/…` and `skills/unity/…`. They follow imports and updates on their own.
+- For skills whose source is unknown, fetch their repository again in the Add tab. Skills whose content matches are linked to it without copying anything, and join its source group.
+- Your own groups can mix skills from any source; a `/` in the name makes a subgroup, such as `my-game/ui`.
 
 ## Backup and restore
 

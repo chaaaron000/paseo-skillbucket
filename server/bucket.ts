@@ -18,7 +18,12 @@ export interface DeployFile {
 
 export interface SkillMeta {
   hash?: string;
+  /** What the user or a lock file named, e.g. `owner/repo`. */
   source?: string;
+  /** Normalized repository, e.g. `github.com/owner/repo`; source groups are built from it. */
+  repo?: string;
+  /** Path of the skill's SKILL.md inside the repository; subgroups are built from it. */
+  skillPath?: string;
   ref?: string;
   commit?: string;
   importedFrom?: string;

@@ -16,11 +16,13 @@ import {
   writeDeployFile,
   type DeployFile,
 } from "./bucket.ts";
+import { loadGroupDefs } from "./groups.ts";
 import { computedHash } from "./hash.ts";
 import { createLink, inspectEntry, removeLink, type EntryInfo } from "./links.ts";
 import { bucketSkillDir, bucketSkillsDir, homeDir, isValidSkillId, localDir, resolveUnder } from "./paths.ts";
 import { expandDesired, plan, type TargetSnapshot } from "./plan.ts";
 import { projectIdFor, writeGitExclude } from "./project-id.ts";
+import { parseSource, type GroupDef } from "./sources.ts";
 
 export interface ResolvedScope {
   scope: RpcScope;
@@ -71,7 +73,9 @@ interface Scanned {
   /** Columns plus scan-only targets, for the inbox. */
   all: TargetSnapshot[];
   bucketSkills: Set<string>;
+  /** Every group's expanded members (source and user groups). */
   groups: Record<string, string[]>;
+  groupDefs: GroupDef[];
 }
 
 async function scanScope(resolved: ResolvedScope, advanced?: boolean): Promise<Scanned> {
@@ -79,12 +83,9 @@ async function scanScope(resolved: ResolvedScope, advanced?: boolean): Promise<S
   const defs = targetsFor(resolved.kind, ["default", "advanced", "scan"]);
   const all = await Promise.all(defs.map((def) => scanTarget(def, resolved.base)));
   const columns = all.filter((target) => tiers.includes(target.def.tier));
-  const [deploy, groups, skills] = await Promise.all([
-    readDeployFile(resolved.deployFile),
-    readGroups(),
-    listBucketSkills(),
-  ]);
-  return { resolved, deploy, columns, all, bucketSkills: new Set(skills), groups };
+  const [deploy, skills] = await Promise.all([readDeployFile(resolved.deployFile), listBucketSkills()]);
+  const groupSet = await loadGroupDefs(skills);
+  return { resolved, deploy, columns, all, bucketSkills: new Set(skills), groups: groupSet.members, groupDefs: groupSet.defs };
 }
 
 function planFor(scanned: Scanned) {
@@ -126,12 +127,14 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
   const { rows } = planFor(scanned);
   for (const row of rows) if (row.inBucket) row.description = await readDescription(row.skill);
   const { inbox, external } = await buildInbox(scanned);
-  const groups = Object.entries(scanned.groups)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, skills]) => {
-      const declared = scanned.deploy.deploy.find((entry) => entry.group === name)?.targets ?? [];
+  const groups = scanned.groupDefs.map((def) => {
+      const skills = scanned.groups[def.id] ?? [];
+      const declared = scanned.deploy.deploy.find((entry) => entry.group === def.id)?.targets ?? [];
       return {
-        name,
+        name: def.id,
+        label: def.label,
+        kind: def.kind,
+        parent: def.parent,
         skills,
         cells: scanned.columns.map((target) => ({
           targetId: target.def.id,
@@ -286,7 +289,7 @@ export async function collect(scope: RpcScope, items: { targetId: string; name: 
           hash,
           importedFrom: entry.realPath,
           importedAt: new Date().toISOString(),
-          ...(fromLock ? { source: fromLock.source, ...(fromLock.ref ? { ref: fromLock.ref } : {}), ...(fromLock.commit ? { commit: fromLock.commit } : {}) } : {}),
+          ...(fromLock ? lockMeta(fromLock) : {}),
         });
       }
 
@@ -334,7 +337,21 @@ interface LockedSkill {
   source?: string;
   ref?: string;
   commit?: string;
+  skillPath?: string;
   computedHash?: string;
+}
+
+/** Source fields from a skills-CLI lock entry, including the repository for source groups. */
+function lockMeta(entry: LockedSkill) {
+  const parsed = entry.source ? parseSource(entry.source) : undefined;
+  const skillPath = entry.skillPath ?? (parsed?.subpath ? `${parsed.subpath}/SKILL.md` : undefined);
+  return {
+    source: entry.source,
+    ...(parsed ? { repo: parsed.repo } : {}),
+    ...(skillPath ? { skillPath } : {}),
+    ...(entry.ref ? { ref: entry.ref } : {}),
+    ...(entry.commit ? { commit: entry.commit } : {}),
+  };
 }
 
 /** Entries of the skills CLI's lock files: the project's `skills-lock.json`, or the global one. */

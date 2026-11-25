@@ -52,7 +52,7 @@ test("stage a local pack, review it, and bring the chosen skills in as a group",
   assert.deepEqual(staged.skills.find((skill) => skill.name === "unity-editor")?.scripts, ["scripts/run.ps1"]);
   assert.equal(staged.suggestedGroup, "unity-pack");
 
-  const results = await commitStage(staged.stageId, ["unity-editor", "unity-build"], "unity");
+  const results = await commitStage(staged.stageId, ["unity-editor", "unity-build"], { group: "unity" });
   assert.deepEqual(results.map((result) => result.status), ["added", "added"]);
   assert.deepEqual((await readGroups()).unity, ["unity-editor", "unity-build"]);
   assert.ok(existsSync(path.join(bucket, "skills", "unity-editor", "scripts", "run.ps1")));
@@ -74,8 +74,71 @@ test("a different skill under a taken name is a conflict; an update replaces it 
   assert.equal(conflict.status, "conflict");
 
   const again = await stageLocal(changed);
-  const [updated] = await commitStage(again.stageId, ["unity-build"], undefined, true);
+  const [updated] = await commitStage(again.stageId, ["unity-build"], { replace: ["unity-build"] });
   assert.equal(updated.status, "updated");
   // The deployed link follows the update, because the bucket folder was replaced in place.
   assert.match(await readFile(path.join(deployed, "SKILL.md"), "utf8"), /v2/);
 });
+
+test("re-fetching a repository links skills already in the bucket and builds source subgroups", async () => {
+  const { loadGroupDefs, toggleGroupDeploy } = await import("../server/groups.ts");
+  const { loadMatrix } = await import("../server/service.ts");
+  const repoSource = "gamedev-skills/awesome-gamedev-agent-skills";
+
+  // A skill already in the bucket, with no known source (e.g. collected from the inbox).
+  const existing = await stageLocal(await writeSkillDir("pre/godot-physics", "physics"));
+  await commitStage(existing.stageId, ["godot-physics"]);
+  assert.equal((await readSkillMeta())["godot-physics"].repo, undefined);
+
+  // The same repository fetched again: simulate what the skills CLI leaves in the stage.
+  const pack = path.join(scratch, "gamedev");
+  await writeSkill(path.join(pack, "godot-physics"), "physics");
+  await writeSkill(path.join(pack, "godot-tilemap"), "tilemap");
+  await writeSkill(path.join(pack, "unity-navmesh"), "navmesh");
+  const staged = await stageLocal(pack);
+  const stage = path.join(bucket, ".local", "staging", staged.stageId);
+  await writeFile(path.join(stage, "source.txt"), repoSource);
+  await writeFile(
+    path.join(stage, "skills-lock.json"),
+    JSON.stringify({
+      version: 2,
+      skills: {
+        "godot-physics": { source: repoSource, skillPath: "skills/godot/godot-physics/SKILL.md", commit: "c1" },
+        "godot-tilemap": { source: repoSource, skillPath: "skills/godot/godot-tilemap/SKILL.md", commit: "c1" },
+        "unity-navmesh": { source: repoSource, skillPath: "skills/unity/unity-navmesh/SKILL.md", commit: "c1" },
+      },
+    }),
+  );
+  assert.equal(staged.skills.find((skill) => skill.name === "godot-physics")?.bucketMatch, "same");
+
+  const results = await commitStage(staged.stageId, ["godot-physics", "godot-tilemap", "unity-navmesh"]);
+  assert.deepEqual(results.map((result) => `${result.name}:${result.status}`), ["godot-physics:linked", "godot-tilemap:added", "unity-navmesh:added"]);
+  const meta = (await readSkillMeta())["godot-physics"];
+  assert.equal(meta.repo, "github.com/gamedev-skills/awesome-gamedev-agent-skills");
+  assert.equal(meta.skillPath, "skills/godot/godot-physics/SKILL.md");
+
+  const root = "src:github.com/gamedev-skills/awesome-gamedev-agent-skills";
+  const { members } = await loadGroupDefs();
+  assert.deepEqual(members[`${root}/godot`].sort(), ["godot-physics", "godot-tilemap"]);
+  assert.deepEqual(members[`${root}/unity`], ["unity-navmesh"]);
+
+  // Turning on one engine subgroup wants only its skills; the repository group wants them all.
+  const global = { kind: "global" as const };
+  await toggleGroupDeploy(global, `${root}/godot`, "g-claude", true);
+  let rows = (await loadMatrix(global)).rows;
+  const state = (skill: string) => rows.find((row) => row.skill === skill)!.cells[0].state;
+  assert.equal(state("godot-tilemap"), "missing");
+  assert.equal(state("unity-navmesh"), "off");
+  await toggleGroupDeploy(global, root, "g-claude", true);
+  rows = (await loadMatrix(global)).rows;
+  assert.equal(state("unity-navmesh"), "missing");
+  const group = (await loadMatrix(global)).groups.find((value) => value.name === `${root}/godot`)!;
+  assert.equal(group.parent, root);
+  assert.equal(group.kind, "source");
+});
+
+async function writeSkillDir(relative: string, body: string): Promise<string> {
+  const dir = path.join(scratch, relative);
+  await writeSkill(dir, body);
+  return dir;
+}

@@ -10,6 +10,7 @@ import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from
 import path from "node:path";
 import { listBucketSkills, readGroups, readSkillMeta, recordSkillMeta, type SkillMeta } from "./bucket.ts";
 import { saveGroup } from "./groups.ts";
+import { parseSource, subgroupOf } from "./sources.ts";
 import { computedHash } from "./hash.ts";
 import { bucketSkillDir, isValidSkillId, localDir } from "./paths.ts";
 
@@ -26,11 +27,17 @@ export interface StagedSkill {
   scripts: string[];
   hash: string;
   bucketMatch: "none" | "same" | "different";
+  /** Path of SKILL.md inside the source repository, when known. */
+  skillPath?: string;
+  /** The source subgroup this skill will land in. */
+  sub?: string;
 }
 
 export interface Staged {
   stageId: string;
   source: string;
+  /** Normalized repository; skills brought in join its source group. */
+  repo?: string;
   suggestedGroup?: string;
   skills: StagedSkill[];
 }
@@ -174,6 +181,7 @@ async function describeStage(stageId: string, source: string, groupName?: string
   const dir = stagedSkillsDir(stageId);
   const known = new Set(await listBucketSkills());
   const meta = await readSkillMeta();
+  const lock = await readLock(stageId);
   const skills: StagedSkill[] = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isDirectory() || !existsSync(path.join(dir, entry.name, "SKILL.md"))) continue;
@@ -192,13 +200,32 @@ async function describeStage(stageId: string, source: string, groupName?: string
       scripts: files.filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file).toLowerCase())),
       hash,
       bucketMatch,
+      ...origin(lock[entry.name], source),
     });
   }
   if (!skills.length) {
     await discardStage(stageId);
     throw new Error("The source had no skills.");
   }
-  return { stageId, source, suggestedGroup: skills.length > 1 ? groupName : undefined, skills: skills.sort((a, b) => a.name.localeCompare(b.name)) };
+  return {
+    stageId,
+    source,
+    repo: originRepo(lock, source),
+    suggestedGroup: skills.length > 1 ? groupName : undefined,
+    skills: skills.sort((a, b) => (a.sub ?? "").localeCompare(b.sub ?? "") || a.name.localeCompare(b.name)),
+  };
+}
+
+/** Where a staged skill sits in its source repository, from the lock file or the source URL. */
+function origin(entry: LockEntry | undefined, stageSource: string): { skillPath?: string; sub?: string } {
+  const parsed = parseSource(entry?.source ?? stageSource);
+  const skillPath = entry?.skillPath ?? (parsed?.subpath ? `${parsed.subpath.replace(/\/SKILL\.md$/i, "")}/SKILL.md` : undefined);
+  return skillPath ? { skillPath, sub: subgroupOf(skillPath) } : {};
+}
+
+function originRepo(lock: Record<string, LockEntry>, stageSource: string): string | undefined {
+  const fromLock = Object.values(lock).find((entry) => entry.source)?.source;
+  return parseSource(fromLock ?? stageSource)?.repo;
 }
 
 async function listFiles(dir: string, prefix = ""): Promise<string[]> {
@@ -220,19 +247,32 @@ async function readFrontmatterDescription(file: string): Promise<string | undefi
 
 export interface CommitResult {
   name: string;
-  status: "added" | "updated" | "same" | "conflict" | "error";
+  /** linked: the bucket already had this exact skill; its source was recorded. */
+  status: "added" | "updated" | "linked" | "same" | "conflict" | "error";
   message?: string;
 }
 
+export interface CommitOptions {
+  /** Also add the skills to this user group. */
+  group?: string;
+  /** Names whose different bucket copy may be replaced by the staged one. */
+  replace?: string[];
+  /** Keep the staging folder (an update stage can serve several skills). */
+  keepStage?: boolean;
+}
+
 /**
- * Moves chosen staged skills into the bucket. A skill whose name the bucket already uses with
- * other content is a conflict unless `update` is set (used by "update from source").
+ * Moves chosen staged skills into the bucket and records where they came from, so they join their
+ * source group. A skill the bucket already holds unchanged is only linked to the source; one it
+ * holds with other content is a conflict unless listed in `replace`.
  */
-export async function commitStage(stageId: string, names: string[], group?: string, update = false): Promise<CommitResult[]> {
+export async function commitStage(stageId: string, names: string[], options: CommitOptions = {}): Promise<CommitResult[]> {
   const dir = stagedSkillsDir(stageId);
   if (!existsSync(dir)) throw new Error("This download expired. Fetch it again.");
   const lock = await readLock(stageId);
-  const source = (await readStageSource(stageId)) ?? undefined;
+  const stageSource = (await readStageSource(stageId)) ?? "";
+  const meta = await readSkillMeta();
+  const replace = new Set(options.replace ?? []);
   const results: CommitResult[] = [];
   const added: string[] = [];
 
@@ -243,14 +283,25 @@ export async function commitStage(stageId: string, names: string[], group?: stri
       if (!existsSync(path.join(from, "SKILL.md"))) throw new Error("Not in this download.");
       const hash = await computedHash(from);
       const destination = bucketSkillDir(name);
+      const provenance = sourceMeta(lock[name], stageSource);
       let status: CommitResult["status"] = "added";
+
       if (existsSync(destination)) {
         if ((await computedHash(destination)) === hash) {
-          results.push({ name, status: "same" });
+          // Same content: this is where the skill came from. Never move it to another repository.
+          const known = meta[name]?.repo;
+          if (provenance.repo && known && known !== provenance.repo) {
+            results.push({ name, status: "same", message: `Already linked to ${known}.` });
+          } else if (provenance.repo) {
+            await recordSkillMeta(name, { ...provenance, hash });
+            results.push({ name, status: "linked" });
+          } else {
+            results.push({ name, status: "same" });
+          }
           added.push(name);
           continue;
         }
-        if (!update) {
+        if (!replace.has(name)) {
           results.push({ name, status: "conflict", message: "The bucket already holds a different skill with this name." });
           continue;
         }
@@ -263,15 +314,12 @@ export async function commitStage(stageId: string, names: string[], group?: stri
       await rename(from, destination).catch(async () => {
         await cp(from, destination, { recursive: true });
       });
-      const entry = lock[name];
-      const meta: SkillMeta = {
+      await recordSkillMeta(name, {
         hash,
         importedAt: new Date().toISOString(),
-        ...(entry?.source ? { source: entry.source } : source ? { importedFrom: source } : {}),
-        ...(entry?.ref ? { ref: entry.ref } : {}),
-        ...(entry?.commit ? { commit: entry.commit } : {}),
-      };
-      await recordSkillMeta(name, meta);
+        ...provenance,
+        ...(provenance.repo ? {} : stageSource ? { importedFrom: stageSource } : {}),
+      });
       results.push({ name, status });
       added.push(name);
     } catch (error) {
@@ -279,13 +327,27 @@ export async function commitStage(stageId: string, names: string[], group?: stri
     }
   }
 
-  if (group && added.length) {
-    const existing = (await readGroups())[group] ?? [];
-    await saveGroup(group, [...new Set([...existing, ...added])]);
+  if (options.group && added.length) {
+    const existing = (await readGroups())[options.group] ?? [];
+    await saveGroup(options.group, [...new Set([...existing, ...added])]);
   }
-  // An update stage can hold other skills still waiting to be applied; old stages expire.
-  if (!update) await discardStage(stageId);
+  if (!options.keepStage) await discardStage(stageId);
   return results;
+}
+
+/** Source fields for bucket.toml: the lock entry's, else what the staged source string says. */
+function sourceMeta(entry: LockEntry | undefined, stageSource: string): SkillMeta {
+  const source = entry?.source ?? stageSource;
+  const parsed = parseSource(source);
+  if (!parsed) return {};
+  const { skillPath } = origin(entry, stageSource);
+  return {
+    source,
+    repo: parsed.repo,
+    ...(skillPath ? { skillPath } : {}),
+    ...(entry?.ref ? { ref: entry.ref } : {}),
+    ...(entry?.commit ? { commit: entry.commit } : {}),
+  };
 }
 
 async function readStageSource(stageId: string): Promise<string | undefined> {

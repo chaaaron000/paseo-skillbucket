@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
   deployApply,
@@ -26,7 +26,7 @@ const PENDING = new Set(["missing", "leftover", "broken"]);
 /** The deployment matrix and inbox for one scope. Used by the bucket screen and the workspace panel. */
 export function DeployView({ styles, scope }: { styles: Styles; scope: Scope }) {
   const [advanced, setAdvanced] = useState(false);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [planOpen, setPlanOpen] = useState(false);
   const [inboxConfirm, setInboxConfirm] = useState<{ items: InboxItem[]; adopt: boolean } | null>(null);
   const toast = useToast();
@@ -122,11 +122,16 @@ export function DeployView({ styles, scope }: { styles: Styles; scope: Scope }) 
           styles={styles}
           data={data}
           expanded={expanded}
-          onExpand={(key) => setExpanded(expanded === key ? null : key)}
+          onExpand={(key) => {
+            const next = new Set(expanded);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            setExpanded(next);
+          }}
           onToggle={(row, cell) => {
             if (!row.inBucket) return toast.show("먼저 버킷에 담아야 배포할 수 있습니다.");
             if (cell.desired && !cell.direct) {
-              return toast.show(`그룹(${cell.viaGroups.join(", ")})으로 배포된 칸입니다. 그룹 행에서 끄세요.`);
+              return toast.show(`그룹(${cell.viaGroups.map((id) => id.replace(/^src:[^/]+\//, "")).join(", ")})으로 배포된 칸입니다. 그룹 행에서 끄세요.`);
             }
             toggleCell.mutate({ skill: row.skill, targetId: cell.targetId, on: !cell.desired });
           }}
@@ -287,12 +292,69 @@ function Matrix({
 }: {
   styles: Styles;
   data: MatrixData;
-  expanded: string | null;
+  expanded: Set<string>;
   onExpand(key: string): void;
   onToggle(row: RowData, cell: CellData): void;
   onToggleGroup(group: string, targetId: string, on: boolean): void;
 }) {
   const rowsBySkill = new Map(data.rows.map((row) => [row.skill, row]));
+  const byId = new Map(data.groups.map((group) => [group.name, group]));
+  const childrenOf = (id: string | undefined) => data.groups.filter((group) => group.parent === id);
+  const topLevel = childrenOf(undefined);
+  const label = (id: string) => groupLabel(id, byId);
+
+  /** Targets an ancestor group already turns on, so a subgroup shows them as inherited. */
+  const inherited = (group: GroupView): Set<string> => {
+    const out = new Set<string>();
+    let parent = group.parent ? byId.get(group.parent) : undefined;
+    while (parent) {
+      for (const cell of parent.cells) if (cell.desired) out.add(cell.targetId);
+      parent = parent.parent ? byId.get(parent.parent) : undefined;
+    }
+    return out;
+  };
+
+  const renderGroup = (group: GroupView, depth: number): ReactNode => {
+    const key = `g:${group.name}`;
+    const open = expanded.has(key);
+    const subgroups = childrenOf(group.name);
+    // With subgroups, a group lists only the skills directly on it; the rest sit in subgroups.
+    const inSubgroups = new Set(subgroups.flatMap((child) => child.skills));
+    const direct = group.skills.filter((skill) => !inSubgroups.has(skill));
+    return (
+      <View key={key}>
+        <GroupRow
+          styles={styles}
+          group={group}
+          depth={depth}
+          open={open}
+          inherited={inherited(group)}
+          onExpand={() => onExpand(key)}
+          onToggle={(targetId, on) => onToggleGroup(group.name, targetId, on)}
+        />
+        {open ? subgroups.map((child) => renderGroup(child, depth + 1)) : null}
+        {open
+          ? direct.map((skill) => {
+              const row = rowsBySkill.get(skill);
+              return row ? (
+                <SkillRow
+                  key={`${key}:${skill}`}
+                  styles={styles}
+                  row={row}
+                  depth={depth + 1}
+                  groupLabel={label}
+                  onExpand={() => undefined}
+                  onToggle={onToggle}
+                />
+              ) : null;
+            })
+          : null}
+      </View>
+    );
+  };
+
+  const sourceRoots = topLevel.filter((group) => group.kind === "source");
+  const userRoots = topLevel.filter((group) => group.kind === "user");
   return (
     <ScrollView horizontal>
       <View>
@@ -312,40 +374,24 @@ function Matrix({
           ))}
         </View>
 
-        {data.groups.length ? <SectionLabel styles={styles} label="그룹" /> : null}
-        {data.groups.map((group) => (
-          <View key={`g:${group.name}`}>
-            <GroupRow
-              styles={styles}
-              group={group}
-              open={expanded === `g:${group.name}`}
-              onExpand={() => onExpand(`g:${group.name}`)}
-              onToggle={(targetId, on) => onToggleGroup(group.name, targetId, on)}
-            />
-            {expanded === `g:${group.name}`
-              ? group.skills.map((skill) => {
-                  const row = rowsBySkill.get(skill);
-                  return row ? (
-                    <SkillRow key={skill} styles={styles} row={row} indent onExpand={() => undefined} onToggle={onToggle} />
-                  ) : null;
-                })
-              : null}
-          </View>
-        ))}
+        {sourceRoots.length ? <SectionLabel styles={styles} label="출처 그룹" /> : null}
+        {sourceRoots.map((group) => renderGroup(group, 0))}
+        {userRoots.length ? <SectionLabel styles={styles} label="내 그룹" /> : null}
+        {userRoots.map((group) => renderGroup(group, 0))}
 
         <SectionLabel styles={styles} label={`스킬 ${data.rows.length}개`} />
         {data.rows.length === 0 ? <Text style={styles.muted}>이 범위에는 스킬이 없습니다.</Text> : null}
         {data.rows.map((row) => (
           <View key={row.skill}>
-            <SkillRow styles={styles} row={row} onExpand={() => onExpand(row.skill)} onToggle={onToggle} />
-            {expanded === row.skill ? (
+            <SkillRow styles={styles} row={row} groupLabel={label} onExpand={() => onExpand(row.skill)} onToggle={onToggle} />
+            {expanded.has(row.skill) ? (
               <View style={{ paddingVertical: 8, gap: 4 }}>
                 {row.description ? <Text style={styles.muted}>{row.description}</Text> : null}
                 {row.cells.map((cell) => (
                   <Text key={cell.targetId} style={styles.muted}>
                     {STATE_GLYPH[cell.state]} {STATE_LABEL[cell.state]} · {cell.entry.path}
                     {cell.entry.linkTarget ? ` → ${cell.entry.linkTarget}` : ""}
-                    {cell.viaGroups.length ? ` · 그룹: ${cell.viaGroups.join(", ")}` : ""}
+                    {cell.viaGroups.length ? ` · 그룹: ${cell.viaGroups.map(label).join(", ")}` : ""}
                   </Text>
                 ))}
               </View>
@@ -355,6 +401,11 @@ function Matrix({
       </View>
     </ScrollView>
   );
+}
+
+/** `owner/repo/godot` for a source group, the name for a user group. */
+function groupLabel(id: string, byId: Map<string, GroupView>): string {
+  return byId.get(id)?.kind === "source" ? id.replace(/^src:[^/]+\//, "") : id;
 }
 
 function SectionLabel({ styles, label }: { styles: Styles; label: string }) {
@@ -368,39 +419,54 @@ function SectionLabel({ styles, label }: { styles: Styles; label: string }) {
 function GroupRow({
   styles,
   group,
+  depth,
   open,
+  inherited,
   onExpand,
   onToggle,
 }: {
   styles: Styles;
   group: GroupView;
+  depth: number;
   open: boolean;
+  /** Targets an ancestor already turns on for every member. */
+  inherited: Set<string>;
   onExpand(): void;
   onToggle(targetId: string, on: boolean): void;
 }) {
   const total = group.skills.length;
+  const icon = group.kind === "source" ? (depth ? "📁" : "🔗") : "📦";
   return (
     <View style={styles.gridRow}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} 그룹 펼치기`} style={styles.nameCell} onPress={onExpand}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${group.label} 그룹 펼치기`}
+        style={[styles.nameCell, { paddingLeft: depth * 16 }]}
+        onPress={onExpand}
+      >
         <Text style={styles.text} numberOfLines={1}>
-          {open ? "▾" : "▸"} 📦 {group.name}
+          {open ? "▾" : "▸"} {icon} {group.label}
         </Text>
         <Text style={styles.muted}>스킬 {total}개</Text>
       </Pressable>
       {group.cells.map((cell) => {
-        // The group's own switch, plus how many members are actually deployed there.
-        const glyph = cell.desired ? (cell.deployed === total ? "✅" : "➕") : cell.deployed > 0 ? "◐" : "⬜";
+        const fromParent = inherited.has(cell.targetId);
+        // The group's own switch (or an ancestor's), plus how many members are deployed there.
+        const on = cell.desired || fromParent;
+        const glyph = on ? (cell.deployed === total ? "✅" : "➕") : cell.deployed > 0 ? "◐" : "⬜";
+        const state = cell.desired ? "켜짐" : fromParent ? "상위 그룹으로 켜짐" : "꺼짐";
         return (
           <Pressable
             key={cell.targetId}
             accessibilityRole="button"
-            accessibilityLabel={`${group.name} ${cell.targetId}: ${cell.desired ? "켜짐" : "꺼짐"}, ${cell.deployed}/${total} 배포됨`}
+            accessibilityLabel={`${group.label} ${cell.targetId}: ${state}, ${cell.deployed}/${total} 배포됨`}
             style={styles.targetCell}
             onPress={() => onToggle(cell.targetId, !cell.desired)}
           >
             <Text style={styles.glyph}>{glyph}</Text>
             <Text style={styles.muted}>
               {cell.deployed}/{total}
+              {fromParent && !cell.desired ? " ↑" : ""}
             </Text>
           </Pressable>
         );
@@ -412,13 +478,15 @@ function GroupRow({
 function SkillRow({
   styles,
   row,
-  indent,
+  depth = 0,
+  groupLabel,
   onExpand,
   onToggle,
 }: {
   styles: Styles;
   row: RowData;
-  indent?: boolean;
+  depth?: number;
+  groupLabel(id: string): string;
   onExpand(): void;
   onToggle(row: RowData, cell: CellData): void;
 }) {
@@ -427,7 +495,7 @@ function SkillRow({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${row.skill} 상세 보기`}
-        style={[styles.nameCell, indent ? { paddingLeft: 20 } : null]}
+        style={[styles.nameCell, depth ? { paddingLeft: depth * 16 + 4 } : null]}
         onPress={onExpand}
       >
         <Text style={styles.text} numberOfLines={1}>

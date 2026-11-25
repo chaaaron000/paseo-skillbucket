@@ -72,7 +72,12 @@ export type InboxItem = z.infer<typeof inboxItemSchema>;
 
 /** A group's deployment in this scope, summarized per target. */
 const groupViewSchema = z.object({
+  /** Group id: a user group's name, or `src:<repo>[/<subgroup>]`. */
   name: z.string(),
+  label: z.string(),
+  kind: z.enum(["source", "user"]),
+  parent: z.string().optional(),
+  /** Members including every subgroup's. */
   skills: z.array(z.string()),
   cells: z.array(
     z.object({
@@ -263,8 +268,19 @@ export const groupsList = defineRpc({
   name: "skillbucket.groups.list",
   input: z.object({}),
   output: z.object({
-    groups: z.array(z.object({ name: z.string(), skills: z.array(z.string()) })),
-    skills: z.array(z.object({ name: z.string(), description: z.string().optional() })),
+    groups: z.array(
+      z.object({
+        name: z.string(),
+        label: z.string(),
+        kind: z.enum(["source", "user"]),
+        parent: z.string().optional(),
+        /** Skills listed on the group itself. */
+        own: z.array(z.string()),
+        /** Including subgroups. */
+        skills: z.array(z.string()),
+      }),
+    ),
+    skills: z.array(z.object({ name: z.string(), description: z.string().optional(), repo: z.string().optional() })),
   }),
 });
 
@@ -298,14 +314,19 @@ const stagedSchema = z.object({
       scripts: z.array(z.string()),
       hash: z.string(),
       bucketMatch: z.enum(["none", "same", "different"]),
+      skillPath: z.string().optional(),
+      /** Source subgroup the skill lands in. */
+      sub: z.string().optional(),
     }),
   ),
+  /** Normalized repository; brought-in skills join its source group. */
+  repo: z.string().optional(),
 });
 export type StagedData = z.infer<typeof stagedSchema>;
 
 const commitResultSchema = z.object({
   name: z.string(),
-  status: z.enum(["added", "updated", "same", "conflict", "error"]),
+  status: z.enum(["added", "updated", "linked", "same", "conflict", "error"]),
   message: z.string().optional(),
 });
 
@@ -317,7 +338,14 @@ export const importStage = defineRpc({
 
 export const importCommit = defineRpc({
   name: "skillbucket.import.commit",
-  input: z.object({ stageId: z.string(), names: z.array(z.string()).min(1), group: z.string().optional() }),
+  input: z.object({
+    stageId: z.string(),
+    names: z.array(z.string()).min(1),
+    /** Also add them to this user group. */
+    group: z.string().optional(),
+    /** Names whose different bucket copy may be replaced by the downloaded one. */
+    replace: z.array(z.string()).optional(),
+  }),
   output: z.object({ results: z.array(commitResultSchema) }),
 });
 
