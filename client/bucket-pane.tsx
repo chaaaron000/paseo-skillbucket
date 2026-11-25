@@ -225,6 +225,11 @@ function SkillNode({
   );
 }
 
+/**
+ * Skills found outside the bucket. New ones can be collected or adopted. Ones the bucket already
+ * holds unchanged need no collecting; they are still deployed through another tool's links, so
+ * the only thing left is to adopt them (replace those links with bucket links).
+ */
 function InboxSection({
   styles,
   items,
@@ -235,36 +240,83 @@ function InboxSection({
   onCollect(items: InboxItem[], intent: CollectIntent): void;
 }) {
   const [open, setOpen] = useState(false);
-  const fresh = items.filter((item) => item.bucketMatch !== "different");
+  const [openHeld, setOpenHeld] = useState(false);
+  const fresh = items.filter((item) => item.bucketMatch === "none");
+  const held = items.filter((item) => item.bucketMatch === "same");
+  const clashing = items.filter((item) => item.bucketMatch === "different");
+  const locations = (list: InboxItem[]) => list.reduce((sum, item) => sum + item.locations.length, 0);
+
   return (
-    <View style={[styles.card, { padding: 8, gap: 6 }]}>
-      <Pressable accessibilityRole="button" accessibilityLabel="수신함 펼치기" onPress={() => setOpen(!open)}>
-        <Text style={styles.text}>
-          {open ? "▾" : "▸"} 📥 수신함 <Text style={styles.muted}>· 버킷 밖에서 발견한 스킬 {items.length}개</Text>
-        </Text>
-      </Pressable>
-      <View style={styles.row}>
-        <Button styles={styles} label={`모두 담기 (${fresh.length})`} disabled={!fresh.length} onPress={() => onCollect(fresh, "copy")} />
-        <Button styles={styles} primary label="모두 인수…" disabled={!fresh.length} onPress={() => onCollect(fresh, "adopt")} />
-      </View>
-      {open
-        ? items.map((item) => (
-            <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const }]}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.text} numberOfLines={1}>
-                  {item.name}
-                  {item.bucketMatch === "same" ? <Text style={styles.muted}> (버킷에 같은 내용)</Text> : null}
-                  {item.bucketMatch === "different" ? <Text style={styles.warning}> ⚠️ 버킷의 같은 이름과 다름</Text> : null}
-                </Text>
-                <Text style={styles.muted} numberOfLines={1}>
-                  {item.locations.length}곳 · {item.source}
-                </Text>
-              </View>
-              <Button styles={styles} label="담기" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], "copy")} />
-              <Button styles={styles} label="인수…" disabled={item.bucketMatch === "different"} onPress={() => onCollect([item], "adopt")} />
+    <View style={{ gap: 6 }}>
+      {fresh.length || clashing.length ? (
+        <View style={[styles.card, { padding: 8, gap: 6 }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="수신함 펼치기" onPress={() => setOpen(!open)}>
+            <Text style={styles.text}>
+              {open ? "▾" : "▸"} 📥 수신함 <Text style={styles.muted}>· 버킷에 없는 스킬 {fresh.length}개</Text>
+              {clashing.length ? <Text style={styles.warning}> · 이름 충돌 {clashing.length}개</Text> : null}
+            </Text>
+          </Pressable>
+          {fresh.length ? (
+            <View style={styles.row}>
+              <Button styles={styles} label={`모두 담기 (${fresh.length})`} onPress={() => onCollect(fresh, "copy")} />
+              <Button styles={styles} primary label="모두 인수…" onPress={() => onCollect(fresh, "adopt")} />
             </View>
-          ))
-        : null}
+          ) : null}
+          {open
+            ? [...fresh, ...clashing].map((item) => (
+                <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const }]}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.text} numberOfLines={1}>
+                      {item.name}
+                      {item.bucketMatch === "different" ? <Text style={styles.warning}> ⚠️ 버킷의 같은 이름과 내용이 다름</Text> : null}
+                    </Text>
+                    <Text style={styles.muted} numberOfLines={1}>
+                      {item.locations.length}곳 · {item.source}
+                    </Text>
+                  </View>
+                  {item.bucketMatch === "none" ? (
+                    <>
+                      <Button styles={styles} label="담기" onPress={() => onCollect([item], "copy")} />
+                      <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} />
+                    </>
+                  ) : null}
+                </View>
+              ))
+            : null}
+        </View>
+      ) : null}
+
+      {held.length ? (
+        <View style={[styles.card, { padding: 8, gap: 6 }]}>
+          <Pressable accessibilityRole="button" accessibilityLabel="인수 대기 목록 펼치기" onPress={() => setOpenHeld(!openHeld)}>
+            <Text style={styles.text}>
+              {openHeld ? "▾" : "▸"} 🔁 인수 대기 <Text style={styles.muted}>· 버킷에 담김 {held.length}개</Text>
+            </Text>
+          </Pressable>
+          <Text style={styles.muted}>
+            버킷에는 이미 같은 내용이 있지만, 하네스는 아직 다른 도구가 만든 {locations(held)}개 위치에서 읽고 있습니다. 인수하면 그 자리가 버킷
+            링크로 바뀌어 여기서 관리됩니다.
+          </Text>
+          <View style={styles.row}>
+            <Button styles={styles} primary label={`모두 인수… (${held.length})`} onPress={() => onCollect(held, "adopt")} />
+          </View>
+          {openHeld
+            ? held.map((item) => (
+                <View key={`${item.name}:${item.source}`} style={[styles.row, { flexWrap: "nowrap" as const }]}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.text} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={styles.muted} numberOfLines={1}>
+                      {item.locations.length}곳 · {item.source}
+                    </Text>
+                  </View>
+                  <Button styles={styles} label="인수…" onPress={() => onCollect([item], "adopt")} />
+                </View>
+              ))
+            : null}
+        </View>
+      ) : null}
     </View>
   );
 }

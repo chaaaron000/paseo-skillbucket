@@ -211,7 +211,7 @@ export function DeployPane({
 
           {foreign ? (
             <Text style={[styles.muted, { paddingTop: 12 }]}>
-              이 범위 경로에 버킷이 관리하지 않는 항목이 {foreign}개 있습니다. 왼쪽 수신함에서 담거나 인수할 수 있습니다.
+              이 범위 경로에 버킷이 관리하지 않는 항목이 {foreign}개 있습니다. 왼쪽의 수신함(새 스킬)이나 인수 대기(이미 담은 스킬)에서 정리할 수 있습니다.
             </Text>
           ) : null}
         </ScrollView>
