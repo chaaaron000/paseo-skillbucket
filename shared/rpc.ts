@@ -407,3 +407,47 @@ export const deploySetDefaults = defineRpc({
   input: z.object({ scope: scopeSchema, targetIds: z.array(z.string()) }),
   output: z.object({ ok: z.literal(true) }),
 });
+
+/**
+ * Finds sources for bucket skills that have none, through the skills.sh directory: sends the
+ * skill names there, fetches candidate repositories and links skills whose content matches.
+ */
+export const sourcesDiscover = defineRpc({
+  name: "skillbucket.sources.discover",
+  input: z.object({
+    names: z.array(z.string()).optional(),
+    /** Check only these repositories (owner/repo or URL), without searching. */
+    sources: z.array(z.string()).optional(),
+  }),
+  output: z.object({
+    linked: z.array(z.object({ name: z.string(), source: z.string() })),
+    suggestions: z.array(
+      z.object({
+        name: z.string(),
+        source: z.string(),
+        stageId: z.string(),
+        /** Share of SKILL.md lines in common with the source's version (0..1). */
+        similarity: z.number(),
+        /** Set when the source has the skill under another name. */
+        upstreamName: z.string().optional(),
+        /** Similar content, or a repository already confirmed for several other skills. */
+        confident: z.boolean(),
+        /** The fork the skill was found in, when `source` is the repository it was forked from. */
+        foundIn: z.string().optional(),
+      }),
+    ),
+    notFound: z.array(z.string()),
+    repositoriesChecked: z.number(),
+    errors: z.array(z.object({ source: z.string(), message: z.string() })),
+  }),
+});
+
+export const sourcesLink = defineRpc({
+  name: "skillbucket.sources.link",
+  input: z.object({
+    items: z
+      .array(z.object({ name: z.string(), stageId: z.string(), upstreamName: z.string().optional(), source: z.string().optional() }))
+      .min(1),
+  }),
+  output: z.object({ results: z.array(z.object({ name: z.string(), ok: z.boolean(), message: z.string().optional() })) }),
+});

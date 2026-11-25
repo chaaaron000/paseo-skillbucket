@@ -23,6 +23,8 @@ import {
   matrixLoad,
   projectLink,
   scopesList,
+  sourcesDiscover,
+  sourcesLink,
   syncResetRemote,
   syncRun,
   syncSetRemote,
@@ -40,6 +42,7 @@ import {
   readGroups,
   readSkillMeta,
 } from "./bucket.ts";
+import { discoverSources, linkSuggested } from "./discover.ts";
 import { deleteGroup, loadGroupDefs, saveGroup, toggleGroupDeploy } from "./groups.ts";
 import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from "./importer.ts";
 import { bucketRoot } from "./paths.ts";
@@ -200,6 +203,10 @@ export function registerRpcs(server: PluginServerContext): void {
   });
 
   server.handle(updatesCheck, () => checkUpdates());
+
+  server.handle(sourcesDiscover, ({ names, sources }) => discoverSources(names, sources));
+
+  server.handle(sourcesLink, async ({ items }) => ({ results: await linkSuggested(items) }));
 
   server.handle(updatesApply, async ({ items }) => {
     const byStage = new Map<string, string[]>();

@@ -4,19 +4,23 @@ import { expandGroups, orderGroups, parseSource, sourceGroups, subgroupOf, userG
 
 describe("parseSource", () => {
   const cases: [string, ReturnType<typeof parseSource>][] = [
-    ["Unity-Technologies/skills", { repo: "github.com/Unity-Technologies/skills" }],
+    ["Unity-Technologies/skills", { repo: "github.com/unity-technologies/skills" }],
     ["owner/repo@v1.2.3", { repo: "github.com/owner/repo" }],
-    ["https://github.com/Unity-Technologies/skills", { repo: "github.com/Unity-Technologies/skills" }],
-    ["https://github.com/Unity-Technologies/skills.git", { repo: "github.com/Unity-Technologies/skills" }],
+    ["https://github.com/Unity-Technologies/skills", { repo: "github.com/unity-technologies/skills" }],
+    ["https://github.com/Unity-Technologies/skills.git", { repo: "github.com/unity-technologies/skills" }],
     [
       "https://github.com/Unity-Technologies/skills/tree/main/skills/2d-pixel-perfect",
-      { repo: "github.com/Unity-Technologies/skills", subpath: "skills/2d-pixel-perfect" },
+      { repo: "github.com/unity-technologies/skills", subpath: "skills/2d-pixel-perfect" },
     ],
     ["git@gitlab.com:group/pack.git", { repo: "gitlab.com/group/pack" }],
     ["C:\\Users\\me\\skills", undefined],
     ["/home/me/skills", undefined],
   ];
   for (const [input, expected] of cases) test(input, () => assert.deepEqual(parseSource(input), expected));
+
+  test("owner and repository case does not split a GitHub repository", () => {
+    assert.equal(parseSource("Unity-Technologies/skills")?.repo, parseSource("unity-technologies/skills")?.repo);
+  });
 
   test("a repository named by shorthand and by URL is the same group", () => {
     assert.equal(parseSource("Unity-Technologies/skills")?.repo, parseSource("https://github.com/Unity-Technologies/skills/tree/main/skills/ui")?.repo);
@@ -33,6 +37,7 @@ describe("subgroupOf", () => {
     [".agents/skills/x/SKILL.md", undefined],
     ["skills/productivity/grill-me/SKILL.md", "productivity"],
     ["packs/web/deep/one/SKILL.md", "packs"],
+    ["plugins/obsidian/skills/obsidian-cli/SKILL.md", "obsidian"],
     [undefined, undefined],
   ];
   for (const [input, expected] of cases) test(String(input), () => assert.equal(subgroupOf(input), expected));
@@ -55,7 +60,7 @@ test("source groups: a repository with engine folders becomes a group with subgr
       "src:github.com/gamedev-skills/awesome-gamedev-agent-skills [router]",
       "src:github.com/gamedev-skills/awesome-gamedev-agent-skills/godot [godot-physics,godot-tilemap]",
       "src:github.com/gamedev-skills/awesome-gamedev-agent-skills/unity [unity-navmesh]",
-      "src:github.com/Unity-Technologies/skills [ui]",
+      "src:github.com/unity-technologies/skills [ui]",
     ].sort((a, b) => a.localeCompare(b)),
   );
   const members = expandGroups(defs);
@@ -70,4 +75,11 @@ test("user groups: a slash makes a subgroup, and a missing parent still exists",
   assert.deepEqual(members["my-game"].sort(), ["sprite-editor", "ui-uitk"]);
   assert.equal(defs.find((def) => def.id === "my-game/ui")?.parent, "my-game");
   assert.deepEqual(members.tools, ["graft"]);
+});
+
+test("similarity: shared SKILL.md lines over all distinct lines", async () => {
+  const { similarity } = await import("../server/discover.ts");
+  assert.equal(similarity(new Set(["a", "b"]), new Set(["a", "b"])), 1);
+  assert.equal(similarity(new Set(["a", "b"]), new Set(["c"])), 0);
+  assert.equal(similarity(new Set(["a", "b", "c"]), new Set(["a", "b", "d"])), 0.5);
 });

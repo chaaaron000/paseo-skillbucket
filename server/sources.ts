@@ -24,6 +24,16 @@ export interface GroupDef {
  *   `git@gitlab.com:group/repo.git` → gitlab.com/group/repo
  */
 export function parseSource(source: string): { repo: string; subpath?: string } | undefined {
+  const parsed = parseSourceAsWritten(source);
+  return parsed && { ...parsed, repo: caseFold(parsed.repo) };
+}
+
+/** GitHub and GitLab ignore case in owner and repository names; `Owner/Repo` and `owner/repo` are one. */
+function caseFold(repo: string): string {
+  return /^(github\.com|gitlab\.com)\//.test(repo) ? repo.toLowerCase() : repo;
+}
+
+function parseSourceAsWritten(source: string): { repo: string; subpath?: string } | undefined {
   const value = source.trim().replace(/[?#].*$/, "");
   const shorthand = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:@[^/]+)?$/.exec(value);
   if (shorthand && !value.includes(":")) return { repo: `github.com/${shorthand[1]}/${shorthand[2]}` };
@@ -37,7 +47,7 @@ export function parseSource(source: string): { repo: string; subpath?: string } 
 }
 
 /** Container folders that say nothing about a skill's topic. */
-const CONTAINERS = new Set(["skills", ".agents", ".claude", ".codex", ".github", ".cursor", "agent-skills", "src"]);
+const CONTAINERS = new Set(["skills", ".agents", ".claude", ".codex", ".github", ".cursor", "agent-skills", "src", "plugins"]);
 
 /**
  * The subgroup a skill falls in, from its path inside the repository: the folder that holds the
@@ -61,7 +71,8 @@ export function sourceGroups(meta: Record<string, SkillMeta>, bucketSkills: Iter
   const groups = new Map<string, GroupDef>();
   for (const skill of bucketSkills) {
     const entry = meta[skill];
-    const repo = entry?.repo;
+    // Fold case here too: entries recorded before case folding may say Owner/Repo.
+    const repo = entry?.repo && caseFold(entry.repo);
     if (!repo) continue;
     const rootId = sourceGroupId(repo);
     if (!groups.has(rootId)) {

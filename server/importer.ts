@@ -42,7 +42,7 @@ export interface Staged {
   skills: StagedSkill[];
 }
 
-interface LockEntry {
+export interface LockEntry {
   source?: string;
   ref?: string;
   commit?: string;
@@ -60,7 +60,7 @@ function stageDir(stageId: string): string {
   return path.join(stagingRoot(), stageId);
 }
 
-function stagedSkillsDir(stageId: string): string {
+export function stagedSkillsDir(stageId: string): string {
   return path.join(stageDir(stageId), ".agents", "skills");
 }
 
@@ -168,7 +168,7 @@ export async function stageLocal(folder: string): Promise<Staged> {
   return describeStage(stageId, root, path.basename(root));
 }
 
-async function readLock(stageId: string): Promise<Record<string, LockEntry>> {
+export async function readLock(stageId: string): Promise<Record<string, LockEntry>> {
   try {
     const lock = JSON.parse(await readFile(path.join(stageDir(stageId), "skills-lock.json"), "utf8"));
     return (lock.skills ?? {}) as Record<string, LockEntry>;
@@ -336,7 +336,7 @@ export async function commitStage(stageId: string, names: string[], options: Com
 }
 
 /** Source fields for bucket.toml: the lock entry's, else what the staged source string says. */
-function sourceMeta(entry: LockEntry | undefined, stageSource: string): SkillMeta {
+export function sourceMeta(entry: LockEntry | undefined, stageSource: string): SkillMeta {
   const source = entry?.source ?? stageSource;
   const parsed = parseSource(source);
   if (!parsed) return {};
@@ -350,7 +350,7 @@ function sourceMeta(entry: LockEntry | undefined, stageSource: string): SkillMet
   };
 }
 
-async function readStageSource(stageId: string): Promise<string | undefined> {
+export async function readStageSource(stageId: string): Promise<string | undefined> {
   return readFile(path.join(stageDir(stageId), "source.txt"), "utf8").catch(() => undefined);
 }
 
@@ -387,6 +387,8 @@ export async function checkUpdates(): Promise<{ updates: UpdateInfo[]; errors: {
     }
     let used = false;
     for (const name of names) {
+      // A skill renamed upstream is linked for grouping only; updating it means installing the new name.
+      if (meta[name].upstreamName) continue;
       const fresh = staged.skills.find((skill) => skill.name === name);
       if (!fresh || fresh.hash === meta[name].hash) continue;
       const current = await computedHash(bucketSkillDir(name));

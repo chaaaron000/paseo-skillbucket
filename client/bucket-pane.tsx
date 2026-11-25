@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { groupsList, InboxItem, MatrixData } from "../shared/rpc.ts";
 import type { CollectIntent } from "./collect-dialog.tsx";
+import { DiscoverDialog } from "./discover-dialog.tsx";
 import { useDraggable, type DragPayload } from "./drag.tsx";
 import { Button, type Styles } from "./ui.tsx";
 
@@ -31,6 +32,7 @@ export function BucketPane({
 }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [discovering, setDiscovering] = useState(false);
   const toggle = (id: string) => {
     const next = new Set(open);
     if (next.has(id)) next.delete(id);
@@ -93,6 +95,7 @@ export function BucketPane({
   const sources = childrenOf(undefined, "source");
   const mine = childrenOf(undefined, "user");
   const inbox = matrix?.inbox ?? [];
+  const unsourced = (groups?.skills ?? []).filter((skill) => !skill.repo).map((skill) => skill.name);
   return (
     <View style={{ flex: 1, gap: 8 }}>
       <View style={[styles.row, { justifyContent: "space-between" as const }]}>
@@ -111,6 +114,16 @@ export function BucketPane({
       />
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 2, paddingBottom: 24 }}>
         {inbox.length ? <InboxSection styles={styles} items={inbox} onCollect={onCollect} /> : null}
+        {unsourced.length ? (
+          <View style={[styles.card, { padding: 8, gap: 6 }]}>
+            <Text style={styles.text}>
+              🔎 출처를 모르는 스킬 {unsourced.length}개 <Text style={styles.muted}>· 출처를 찾으면 저장소별로 묶이고 업데이트할 수 있습니다</Text>
+            </Text>
+            <View style={styles.row}>
+              <Button styles={styles} label="출처 자동 찾기…" onPress={() => setDiscovering(true)} />
+            </View>
+          </View>
+        ) : null}
         {sources.length ? <Section styles={styles} label="출처 그룹" /> : null}
         {sources.map((group) => renderGroup(group, 0))}
         {mine.length ? <Section styles={styles} label="내 그룹" /> : null}
@@ -130,6 +143,7 @@ export function BucketPane({
           <Text style={styles.muted}>버킷이 비어 있습니다. 위에서 설치하거나, 다른 도구로 설치된 스킬이 수신함에 나타나면 담으세요.</Text>
         ) : null}
       </ScrollView>
+      <DiscoverDialog styles={styles} open={discovering} unsourced={unsourced} onClose={() => setDiscovering(false)} />
     </View>
   );
 }

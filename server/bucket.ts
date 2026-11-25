@@ -26,6 +26,8 @@ export interface SkillMeta {
   repo?: string;
   /** Path of the skill's SKILL.md inside the repository; subgroups are built from it. */
   skillPath?: string;
+  /** The source's name for this skill when it differs from the bucket's (renamed upstream). */
+  upstreamName?: string;
   ref?: string;
   commit?: string;
   importedFrom?: string;
