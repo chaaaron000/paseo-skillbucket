@@ -97,6 +97,8 @@ const matrixSchema = z.object({
   scope: scopeSchema,
   /** Absolute folder relative target paths resolve against. */
   base: z.string(),
+  /** Target ids a drop into this scope deploys to. */
+  defaults: z.array(z.string()),
   targets: z.array(targetViewSchema),
   rows: z.array(rowSchema),
   groups: z.array(groupViewSchema),
@@ -375,4 +377,28 @@ export const bucketAttention = defineRpc({
   name: "skillbucket.bucket.attention",
   input: z.object({}),
   output: z.object({ inbox: z.number(), pending: z.number() }),
+});
+
+const deployItemSchema = z
+  .object({ skill: z.string().optional(), group: z.string().optional() })
+  .refine((value) => Boolean(value.skill) !== Boolean(value.group), "Name exactly one skill or one group.");
+
+/** Deploy a skill or a group to the scope's default targets (a drop on the deploy pane). */
+export const deployAdd = defineRpc({
+  name: "skillbucket.deploy.add",
+  input: z.object({ scope: scopeSchema, item: deployItemSchema }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+/** Take a skill's own or a group's deployment out of the scope. */
+export const deployRemove = defineRpc({
+  name: "skillbucket.deploy.remove",
+  input: z.object({ scope: scopeSchema, item: deployItemSchema }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+export const deploySetDefaults = defineRpc({
+  name: "skillbucket.deploy.set-defaults",
+  input: z.object({ scope: scopeSchema, targetIds: z.array(z.string()) }),
+  output: z.object({ ok: z.literal(true) }),
 });

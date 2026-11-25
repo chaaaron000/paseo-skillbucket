@@ -3,7 +3,10 @@ import {
   bucketAttention,
   bucketCreate,
   bucketInfo,
+  deployAdd,
   deployApply,
+  deployRemove,
+  deploySetDefaults,
   deployPlan,
   deployToggle,
   deployToggleGroup,
@@ -42,7 +45,17 @@ import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
 import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
-import { applyScope, attention, collect, loadMatrix, planScope, toggleDeploy } from "./service.ts";
+import {
+  addToScope,
+  applyScope,
+  attention,
+  collect,
+  loadMatrix,
+  planScope,
+  removeFromScope,
+  setDefaultTargets,
+  toggleDeploy,
+} from "./service.ts";
 
 async function info() {
   return {
@@ -113,6 +126,21 @@ export function registerRpcs(server: PluginServerContext): void {
 
   server.handle(deployToggle, async ({ scope, skill, targetId, on }) => {
     await toggleDeploy(scope, skill, targetId, on);
+    return { ok: true as const };
+  });
+
+  server.handle(deployAdd, async ({ scope, item }) => {
+    await addToScope(scope, item);
+    return { ok: true as const };
+  });
+
+  server.handle(deployRemove, async ({ scope, item }) => {
+    await removeFromScope(scope, item);
+    return { ok: true as const };
+  });
+
+  server.handle(deploySetDefaults, async ({ scope, targetIds }) => {
+    await setDefaultTargets(scope, targetIds);
     return { ok: true as const };
   });
 

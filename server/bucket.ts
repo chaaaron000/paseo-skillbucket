@@ -13,6 +13,8 @@ export interface DeployEntry {
 
 export interface DeployFile {
   project?: { id: string; display?: string };
+  /** Target paths a skill or group dropped into this scope goes to. */
+  defaults?: string[];
   deploy: DeployEntry[];
 }
 
@@ -98,6 +100,7 @@ export async function readDeployFile(file: string): Promise<DeployFile> {
   const project = data.project as DeployFile["project"] | undefined;
   return {
     project: project ? { id: String(project.id), display: project.display } : undefined,
+    defaults: Array.isArray(data.defaults) ? data.defaults.map(String) : undefined,
     deploy: deploy.map((entry: Record<string, unknown>) => ({
       skill: typeof entry.skill === "string" ? entry.skill : undefined,
       group: typeof entry.group === "string" ? entry.group : undefined,
@@ -108,6 +111,7 @@ export async function readDeployFile(file: string): Promise<DeployFile> {
 
 export async function writeDeployFile(file: string, value: DeployFile): Promise<void> {
   const out: Record<string, unknown> = {};
+  if (value.defaults) out.defaults = value.defaults;
   if (value.project) out.project = { ...value.project };
   out.deploy = value.deploy
     .filter((entry) => entry.targets.length > 0)

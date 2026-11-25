@@ -1,31 +1,29 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { bucketCreate, bucketInfo, scopesList, type Scope } from "../shared/rpc.ts";
-import { AddView } from "./add-view.tsx";
-import { DeployView } from "./deploy-view.tsx";
+import { bucketCreate, bucketInfo } from "../shared/rpc.ts";
 import { GroupsView } from "./groups-view.tsx";
+import { InstallBar } from "./install-bar.tsx";
 import { RestoreCard, SyncView } from "./sync-view.tsx";
-import { Button, Chip, Tabs, errorText, makeStyles } from "./ui.tsx";
+import { Button, errorText, makeStyles } from "./ui.tsx";
+import { UpdatesView } from "./updates-view.tsx";
+import { BucketWorkspace } from "./workspace.tsx";
 
-type Tab = "deploy" | "add" | "groups" | "sync";
+type Dialog = "groups" | "updates" | "sync";
+const DIALOG_TITLES: Record<Dialog, string> = { groups: "그룹 관리", updates: "업데이트", sync: "백업 · 동기화" };
 
 export function BucketScreen({ theme, layout }: PluginScreenProps) {
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
-  const [tab, setTab] = useState<Tab>("deploy");
-  const [scope, setScope] = useState<Scope>({ kind: "global" });
+  const [dialog, setDialog] = useState<Dialog | null>(null);
   const toast = useToast();
   const queryClient = useQueryClient();
 
   const getInfo = useRpc(bucketInfo);
   const createBucket = useRpc(bucketCreate);
-  const listScopes = useRpc(scopesList);
   const info = useQuery({ queryKey: ["bucket-info"], queryFn: () => getInfo({}) });
-  const scopes = useQuery({ queryKey: ["scopes"], queryFn: () => listScopes({}), enabled: info.data?.exists === true });
-
   const create = useMutation({
     mutationFn: () => createBucket({}),
     onSuccess: () => void queryClient.invalidateQueries(),
@@ -42,65 +40,57 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
   }
   if (info.data && !info.data.exists) {
     return (
-      <View style={styles.screen}>
-        <View style={styles.body}>
-          <Text style={styles.title}>Skill Bucket</Text>
-          <View style={styles.card}>
-            <Text style={styles.text}>아직 버킷이 없습니다. 스킬 원본을 모아 둘 폴더를 만듭니다.</Text>
-            <Text style={styles.muted}>{info.data.root}</Text>
-            <View style={styles.row}>
-              <Button styles={styles} primary label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
-            </View>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
+        <Text style={styles.title}>Skill Bucket</Text>
+        <View style={styles.card}>
+          <Text style={styles.text}>아직 버킷이 없습니다. 스킬 원본을 모아 둘 폴더를 만듭니다.</Text>
+          <Text style={styles.muted}>{info.data.root}</Text>
+          <View style={styles.row}>
+            <Button styles={styles} primary label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
           </View>
-          <RestoreCard styles={styles} />
         </View>
-      </View>
+        <RestoreCard styles={styles} />
+      </ScrollView>
     );
   }
 
-  return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
-      <View style={{ gap: 4 }}>
+  const header = (
+    <View style={[styles.row, { justifyContent: "space-between" as const }]}>
+      <View style={{ gap: 2 }}>
         <Text style={styles.title}>Skill Bucket</Text>
         <Text style={styles.muted}>
-          {info.data?.root} · 스킬 {info.data?.skills ?? 0}개 · 그룹 {info.data?.groups ?? 0}개
+          {info.data?.root} · 스킬 {info.data?.skills ?? 0}개
         </Text>
       </View>
+      <View style={styles.row}>
+        <Button styles={styles} label="그룹 관리" onPress={() => setDialog("groups")} />
+        <Button styles={styles} label="업데이트" onPress={() => setDialog("updates")} />
+        <Button styles={styles} label="백업 · 동기화" onPress={() => setDialog("sync")} />
+      </View>
+    </View>
+  );
 
-      <Tabs<Tab>
-        styles={styles}
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { id: "deploy", label: "배포" },
-          { id: "add", label: "담기" },
-          { id: "groups", label: "그룹" },
-          { id: "sync", label: "동기화" },
-        ]}
-      />
+  const content: ReactNode = (
+    <>
+      {header}
+      <InstallBar styles={styles} />
+      <BucketWorkspace styles={styles} compact={layout.compact} />
+      <Modal title={dialog ? DIALOG_TITLES[dialog] : ""} open={dialog !== null} onOpenChange={(open) => !open && setDialog(null)}>
+        <Modal.Content>
+          {dialog === "groups" ? <GroupsView styles={styles} /> : null}
+          {dialog === "updates" ? <UpdatesView styles={styles} /> : null}
+          {dialog === "sync" ? <SyncView styles={styles} emptyBucket={(info.data?.skills ?? 0) === 0} /> : null}
+        </Modal.Content>
+      </Modal>
+    </>
+  );
 
-      {tab === "deploy" ? (
-        <>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <View style={styles.row}>
-              <Chip styles={styles} label="전역" active={scope.kind === "global"} onPress={() => setScope({ kind: "global" })} />
-              {scopes.data?.projects.map((project) => (
-                <Chip
-                  key={project.root}
-                  styles={styles}
-                  label={project.pending ? `${project.name} · ${project.pending}` : project.name}
-                  active={scope.kind === "project" && scope.root === project.root}
-                  onPress={() => setScope({ kind: "project", root: project.root })}
-                />
-              ))}
-            </View>
-          </ScrollView>
-          <DeployView styles={styles} scope={scope} />
-        </>
-      ) : null}
-      {tab === "add" ? <AddView styles={styles} /> : null}
-      {tab === "groups" ? <GroupsView styles={styles} /> : null}
-      {tab === "sync" ? <SyncView styles={styles} emptyBucket={(info.data?.skills ?? 0) === 0} /> : null}
+  // Wide: the two panes fill the screen and scroll on their own. Compact: everything stacks.
+  return layout.compact ? (
+    <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
+      {content}
     </ScrollView>
+  ) : (
+    <View style={[styles.screen, styles.body]}>{content}</View>
   );
 }

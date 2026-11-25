@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Pressable, Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, ScrollView, Text, View } from "react-native";
 
 export function makeStyles(theme: PluginTheme, compact: boolean) {
   const c = theme.colors;
@@ -38,9 +39,6 @@ export function makeStyles(theme: PluginTheme, compact: boolean) {
     nameCell: { width: compact ? 170 : 260, paddingVertical: 8, paddingRight: 8, gap: 2 },
     targetCell: { width: compact ? 96 : 140, paddingVertical: 8, alignItems: "center" as const, justifyContent: "center" as const },
     glyph: { fontSize: 18 },
-    tabs: { flexDirection: "row" as const, gap: 4, borderBottomWidth: 1, borderColor: c.border },
-    tab: { paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 2, borderColor: "transparent" },
-    tabActive: { paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 2, borderColor: c.accent },
   };
 }
 export type Styles = ReturnType<typeof makeStyles>;
@@ -90,31 +88,70 @@ export function Button({
   );
 }
 
-export function Tabs<T extends string>({
+/** A compact menu button: shows the current choice, opens the options below it. */
+export function Dropdown<T extends string>({
   styles,
-  tabs,
   value,
+  options,
   onChange,
+  accessibilityLabel,
 }: {
   styles: Styles;
-  tabs: { id: T; label: string }[];
   value: T;
+  options: { value: T; label: string; hint?: string }[];
   onChange(value: T): void;
+  accessibilityLabel: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((option) => option.value === value);
   return (
-    <View accessibilityRole="tablist" style={styles.tabs}>
-      {tabs.map((tab) => (
-        <Pressable
-          key={tab.id}
-          accessibilityRole="tab"
-          accessibilityState={{ selected: tab.id === value }}
-          accessibilityLabel={tab.label}
-          style={tab.id === value ? styles.tabActive : styles.tab}
-          onPress={() => onChange(tab.id)}
+    <View style={{ zIndex: open ? 20 : 1 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ expanded: open }}
+        style={styles.button}
+        onPress={() => setOpen(!open)}
+      >
+        <Text style={styles.buttonText}>{current?.label ?? value} ▾</Text>
+      </Pressable>
+      {open ? (
+        <View
+          accessibilityRole="menu"
+          style={{
+            position: "absolute",
+            top: 38,
+            left: 0,
+            minWidth: 220,
+            maxHeight: 360,
+            borderWidth: 1,
+            borderColor: styles.colors.border,
+            borderRadius: 8,
+            backgroundColor: styles.colors.surface1,
+            paddingVertical: 4,
+            zIndex: 20,
+          }}
         >
-          <Text style={tab.id === value ? styles.heading : styles.text}>{tab.label}</Text>
-        </Pressable>
-      ))}
+          <ScrollView>
+            {options.map((option) => (
+              <Pressable
+                key={option.value}
+                accessibilityRole="menuitem"
+                accessibilityState={{ selected: option.value === value }}
+                accessibilityLabel={option.label}
+                style={{ paddingHorizontal: 12, paddingVertical: 8, backgroundColor: option.value === value ? styles.colors.surface2 : undefined }}
+                onPress={() => {
+                  setOpen(false);
+                  onChange(option.value);
+                }}
+              >
+                <Text style={styles.text}>{option.label}</Text>
+                {option.hint ? <Text style={styles.muted}>{option.hint}</Text> : null}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      ) : null}
     </View>
   );
 }

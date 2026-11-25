@@ -169,3 +169,25 @@ test("collecting a skills-CLI install keeps its source from the lock file", asyn
   assert.equal(meta.source, "owner/pack");
   assert.equal(meta.commit, "abc123");
 });
+
+test("a drop deploys to the scope's default targets; defaults can change; remove takes it out", async () => {
+  const { addToScope, removeFromScope, setDefaultTargets } = await import("../server/service.ts");
+  await writeSkill(path.join(bucket, "skills", "dropped"), "dropped skill");
+
+  let matrix = await loadMatrix(global);
+  assert.deepEqual(matrix.defaults, ["g-claude", "g-agents"]);
+  await addToScope(global, { skill: "dropped" });
+  const states = async () => (await loadMatrix(global)).rows.find((row) => row.skill === "dropped")!.cells.map((cell) => `${cell.targetId}:${cell.state}`);
+  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-antigravity:off"]);
+
+  await setDefaultTargets(global, ["g-antigravity"]);
+  matrix = await loadMatrix(global);
+  assert.deepEqual(matrix.defaults, ["g-antigravity"]);
+  await addToScope(global, { skill: "dropped" });
+  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-antigravity:missing"]);
+
+  await removeFromScope(global, { skill: "dropped" });
+  assert.deepEqual(await states(), ["g-claude:off", "g-agents:off", "g-antigravity:off"]);
+  await assert.rejects(addToScope(global, { group: "no-such-group" }), /No such group/);
+  await setDefaultTargets(global, ["g-claude", "g-agents"]);
+});

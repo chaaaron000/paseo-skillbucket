@@ -147,9 +147,11 @@ export async function loadMatrix(scope: RpcScope, advanced?: boolean): Promise<M
         })),
       };
     });
+  const defaultSet = new Set(defaultPaths(scanned.deploy));
   return {
     scope,
     base: resolved.base,
+    defaults: targetsFor(resolved.kind, ["default", "advanced"]).filter((def) => defaultSet.has(def.path)).map((def) => def.id),
     targets: scanned.columns.map((target) => ({
       id: target.def.id,
       path: target.def.path,
@@ -217,6 +219,54 @@ export async function toggleDeploy(scope: RpcScope, skill: string, targetId: str
   setDirect(file, skill, def.path, on);
   if (resolved.projectId && !file.project) file.project = { id: resolved.projectId, display: path.basename(resolved.base) };
   await writeDeployFile(resolved.deployFile, file);
+}
+
+/** Where a dropped skill or group goes when the scope has no saved choice. */
+const FALLBACK_DEFAULTS = [".claude/skills", ".agents/skills"];
+
+function defaultPaths(file: DeployFile): string[] {
+  return file.defaults ?? FALLBACK_DEFAULTS;
+}
+
+async function editDeployFile(scope: RpcScope, edit: (file: DeployFile, kind: "global" | "project") => void): Promise<void> {
+  const resolved = await resolveScope(scope);
+  const file = await readDeployFile(resolved.deployFile);
+  edit(file, resolved.kind);
+  if (resolved.projectId && !file.project) file.project = { id: resolved.projectId, display: path.basename(resolved.base) };
+  await writeDeployFile(resolved.deployFile, file);
+}
+
+/** The target paths a drop into this scope uses. */
+export async function setDefaultTargets(scope: RpcScope, targetIds: string[]): Promise<void> {
+  await editDeployFile(scope, (file, kind) => {
+    const paths = targetIds.map((id) => {
+      const def = targetById(id);
+      if (!def || def.scope !== kind) throw new Error(`Unknown target for this scope: ${id}`);
+      return def.path;
+    });
+    file.defaults = [...new Set(paths)];
+  });
+}
+
+/** Deploys a skill or a group to the scope's default targets, keeping targets it already has. */
+export async function addToScope(scope: RpcScope, item: { skill?: string; group?: string }): Promise<void> {
+  if (!item.skill === !item.group) throw new Error("Name exactly one skill or one group.");
+  if (item.group && !(await loadGroupDefs()).defs.some((def) => def.id === item.group)) throw new Error(`No such group: ${item.group}`);
+  await editDeployFile(scope, (file) => {
+    const defaults = defaultPaths(file);
+    if (!defaults.length) throw new Error("No default target is chosen for this scope.");
+    let entry = file.deploy.find((value) => (item.skill ? value.skill === item.skill : value.group === item.group));
+    if (!entry) file.deploy.push((entry = { ...item, targets: [] }));
+    entry.targets = [...new Set([...entry.targets, ...defaults])];
+  });
+}
+
+/** Removes a skill's own or a group's whole deployment from the scope. */
+export async function removeFromScope(scope: RpcScope, item: { skill?: string; group?: string }): Promise<void> {
+  if (!item.skill === !item.group) throw new Error("Name exactly one skill or one group.");
+  await editDeployFile(scope, (file) => {
+    file.deploy = file.deploy.filter((value) => (item.skill ? value.skill !== item.skill : value.group !== item.group));
+  });
 }
 
 function setDirect(file: DeployFile, skill: string, targetPath: string, on: boolean): void {

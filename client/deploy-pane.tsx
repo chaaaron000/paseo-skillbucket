@@ -1,0 +1,353 @@
+import { ScrollView } from "@getpaseo/plugin/client/ui";
+import { useState, type ReactNode } from "react";
+import { Pressable, Text, View } from "react-native";
+import type { CellData, GroupView, MatrixData, RowData, Scope } from "../shared/rpc.ts";
+import { targetById } from "../shared/targets.ts";
+import { DropZone, type DragPayload } from "./drag.tsx";
+import { STATE_GLYPH, STATE_LABEL, harnessList } from "./labels.ts";
+import { Button, Dropdown, type Styles } from "./ui.tsx";
+
+export interface ScopeOption {
+  key: string;
+  label: string;
+  hint?: string;
+  scope: Scope;
+}
+
+const shortPath = (path: string) => path.replace(/\/skills$/, "");
+const groupTitle = (id: string) => id.replace(/^src:[^/]+\//, "");
+
+/**
+ * What one scope deploys: groups and skills dropped here, each with a chip per target folder
+ * showing what is really on disk. Dropping uses the scope's default folders.
+ */
+export function DeployPane({
+  styles,
+  matrix,
+  scopeKey,
+  scopeOptions,
+  onScopeChange,
+  advanced,
+  onAdvancedChange,
+  pending,
+  onApply,
+  onDrop,
+  onToggleDefault,
+  onToggleSkill,
+  onToggleGroup,
+  onRemove,
+  error,
+}: {
+  styles: Styles;
+  matrix: MatrixData | undefined;
+  scopeKey: string;
+  /** Absent when the scope is fixed, as in a workspace panel. */
+  scopeOptions?: ScopeOption[];
+  onScopeChange(key: string): void;
+  advanced: boolean;
+  onAdvancedChange(value: boolean): void;
+  pending: number;
+  onApply(): void;
+  onDrop(payload: DragPayload): void;
+  onToggleDefault(targetId: string): void;
+  onToggleSkill(row: RowData, cell: CellData): void;
+  onToggleGroup(group: string, targetId: string, on: boolean): void;
+  onRemove(item: { skill?: string; group?: string }): void;
+  error?: string;
+}) {
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggle = (key: string) => {
+    const next = new Set(open);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setOpen(next);
+  };
+
+  const rowsBySkill = new Map((matrix?.rows ?? []).map((row) => [row.skill, row]));
+  const byId = new Map((matrix?.groups ?? []).map((group) => [group.name, group]));
+  const declaredGroups = (matrix?.groups ?? []).filter((group) => group.cells.some((cell) => cell.desired));
+  const directRows = (matrix?.rows ?? []).filter((row) => row.cells.some((cell) => cell.direct));
+  const leaving = (matrix?.rows ?? []).filter(
+    (row) => !row.cells.some((cell) => cell.desired) && row.cells.some((cell) => cell.state === "leftover" || cell.state === "broken"),
+  );
+  const foreign = (matrix?.rows ?? []).filter((row) => row.cells.some((cell) => cell.state === "foreign")).length;
+
+  /** Targets an ancestor group turns on, shown as inherited on a subgroup. */
+  const inherited = (group: GroupView) => {
+    const out = new Set<string>();
+    let parent = group.parent ? byId.get(group.parent) : undefined;
+    while (parent) {
+      for (const cell of parent.cells) if (cell.desired) out.add(cell.targetId);
+      parent = parent.parent ? byId.get(parent.parent) : undefined;
+    }
+    return out;
+  };
+
+  const skillRow = (row: RowData, depth: number, key: string, removable: boolean): ReactNode => (
+    <View key={key}>
+      <SkillDeployRow
+        styles={styles}
+        row={row}
+        depth={depth}
+        open={open.has(key)}
+        onExpand={() => toggle(key)}
+        onToggle={(cell) => onToggleSkill(row, cell)}
+        onRemove={removable ? () => onRemove({ skill: row.skill }) : undefined}
+      />
+      {open.has(key) ? <EntryDetails styles={styles} row={row} depth={depth} /> : null}
+    </View>
+  );
+
+  return (
+    <View style={{ flex: 1, gap: 8 }}>
+      <View style={[styles.row, { justifyContent: "space-between" as const, zIndex: 5 }]}>
+        <View style={styles.row}>
+          <Text style={styles.heading}>배포</Text>
+          {scopeOptions ? (
+            <Dropdown
+              styles={styles}
+              accessibilityLabel="배포 범위"
+              value={scopeKey}
+              options={scopeOptions.map((option) => ({ value: option.key, label: option.label, hint: option.hint }))}
+              onChange={onScopeChange}
+            />
+          ) : null}
+        </View>
+        <View style={styles.row}>
+          <Button styles={styles} label={advanced ? "기본 경로만" : "고급 경로"} onPress={() => onAdvancedChange(!advanced)} />
+          <Button styles={styles} primary label={pending ? `적용 (${pending})` : "적용"} disabled={!pending} onPress={onApply} />
+        </View>
+      </View>
+
+      {matrix ? (
+        <View style={[styles.row, { alignItems: "flex-start" as const }]}>
+          <Text style={[styles.muted, { paddingTop: 6 }]}>놓으면 배포될 경로</Text>
+          {matrix.targets.map((target) => {
+            const on = matrix.defaults.includes(target.id);
+            return (
+              <Pressable
+                key={target.id}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: on }}
+                accessibilityLabel={`${target.path} 기본 경로`}
+                style={[styles.chip, on ? styles.chipActive : null, { maxWidth: 200 }]}
+                onPress={() => onToggleDefault(target.id)}
+              >
+                <Text style={on ? styles.chipTextActive : styles.chipText}>{shortPath(target.path)}</Text>
+                <Text style={[styles.muted, on ? { color: styles.colors.accentForeground } : null, { fontSize: 10 }]} numberOfLines={2}>
+                  {harnessList(target.harnesses)}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
+      {matrix ? <Text style={styles.muted}>{matrix.base}</Text> : null}
+      {error ? <Text style={styles.danger}>{error}</Text> : null}
+
+      <DropZone id="deploy" styles={styles} onDrop={onDrop} style={{ flex: 1, borderRadius: 10, borderWidth: 1, borderColor: styles.colors.border, borderStyle: "dashed" as const }}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 8, gap: 2, paddingBottom: 24 }}>
+          {matrix && !declaredGroups.length && !directRows.length && !leaving.length ? (
+            <Text style={[styles.muted, { padding: 16, textAlign: "center" as const }]}>
+              왼쪽 버킷에서 스킬이나 그룹을 여기로 끌어다 놓거나 → 버튼을 누르세요.
+            </Text>
+          ) : null}
+
+          {declaredGroups.length ? <Section styles={styles} label="그룹" /> : null}
+          {declaredGroups.map((group) => {
+            const key = `g:${group.name}`;
+            const subgroups = (matrix?.groups ?? []).filter((child) => child.parent === group.name);
+            const inSubgroups = new Set(subgroups.flatMap((child) => child.skills));
+            return (
+              <View key={key}>
+                <GroupDeployRow
+                  styles={styles}
+                  group={group}
+                  inherited={inherited(group)}
+                  open={open.has(key)}
+                  onExpand={() => toggle(key)}
+                  onToggle={(targetId, on) => onToggleGroup(group.name, targetId, on)}
+                  onRemove={() => onRemove({ group: group.name })}
+                />
+                {open.has(key)
+                  ? [
+                      ...subgroups.map((child) => (
+                        <GroupDeployRow
+                          key={`${key}:${child.name}`}
+                          styles={styles}
+                          group={child}
+                          depth={1}
+                          inherited={inherited(child)}
+                          open={false}
+                          onExpand={() => undefined}
+                          onToggle={(targetId, on) => onToggleGroup(child.name, targetId, on)}
+                        />
+                      )),
+                      ...group.skills
+                        .filter((skill) => !inSubgroups.has(skill))
+                        .map((skill) => rowsBySkill.get(skill))
+                        .filter((row): row is RowData => Boolean(row))
+                        .map((row) => skillRow(row, 1, `${key}:${row.skill}`, false)),
+                    ]
+                  : null}
+              </View>
+            );
+          })}
+
+          {directRows.length ? <Section styles={styles} label="스킬" /> : null}
+          {directRows.map((row) => skillRow(row, 0, `s:${row.skill}`, true))}
+
+          {leaving.length ? <Section styles={styles} label="제거 예정 (적용하면 링크를 지움)" /> : null}
+          {leaving.map((row) => skillRow(row, 0, `l:${row.skill}`, false))}
+
+          {foreign ? (
+            <Text style={[styles.muted, { paddingTop: 12 }]}>
+              이 범위 경로에 버킷이 관리하지 않는 항목이 {foreign}개 있습니다. 왼쪽 수신함에서 담거나 인수할 수 있습니다.
+            </Text>
+          ) : null}
+        </ScrollView>
+      </DropZone>
+    </View>
+  );
+}
+
+function Section({ styles, label }: { styles: Styles; label: string }) {
+  return <Text style={[styles.muted, { paddingTop: 10, paddingBottom: 2, fontWeight: "600" as const }]}>{label}</Text>;
+}
+
+function Chip({ styles, glyph, label, hint, onPress }: { styles: Styles; glyph: string; label: string; hint: string; onPress(): void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${label}: ${hint}`}
+      style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
+      onPress={onPress}
+    >
+      <Text style={{ fontSize: 12 }}>{glyph}</Text>
+      <Text style={[styles.muted, { fontSize: 11 }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function RemoveButton({ styles, label, onPress }: { styles: Styles; label: string; onPress(): void }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label} 이 범위에서 빼기`} hitSlop={6} style={{ paddingHorizontal: 6 }} onPress={onPress}>
+      <Text style={styles.muted}>✕</Text>
+    </Pressable>
+  );
+}
+
+function GroupDeployRow({
+  styles,
+  group,
+  depth = 0,
+  inherited,
+  open,
+  onExpand,
+  onToggle,
+  onRemove,
+}: {
+  styles: Styles;
+  group: GroupView;
+  depth?: number;
+  inherited: Set<string>;
+  open: boolean;
+  onExpand(): void;
+  onToggle(targetId: string, on: boolean): void;
+  onRemove?(): void;
+}) {
+  const total = group.skills.length;
+  const title = depth ? group.label : groupTitle(group.name);
+  return (
+    <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 4 }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${title} 펼치기`} style={{ flex: 1, minWidth: 0 }} onPress={onExpand}>
+        <Text style={styles.text} numberOfLines={1}>
+          {depth ? "  " : open ? "▾ " : "▸ "}
+          {group.kind === "source" ? (depth ? "📁" : "🔗") : "📦"} {title} <Text style={styles.muted}>{total}</Text>
+        </Text>
+      </Pressable>
+      {group.cells.map((cell) => {
+        const fromParent = inherited.has(cell.targetId);
+        const on = cell.desired || fromParent;
+        const glyph = on ? (cell.deployed === total ? "✅" : "➕") : cell.deployed > 0 ? "◐" : "⬜";
+        const state = cell.desired ? "켜짐" : fromParent ? "상위 그룹으로 켜짐" : "꺼짐";
+        return (
+          <Chip
+            key={cell.targetId}
+            styles={styles}
+            glyph={glyph}
+            label={`${shortPath(targetPathOf(cell.targetId))} ${cell.deployed}/${total}${fromParent && !cell.desired ? "↑" : ""}`}
+            hint={state}
+            onPress={() => onToggle(cell.targetId, !cell.desired)}
+          />
+        );
+      })}
+      {onRemove ? <RemoveButton styles={styles} label={title} onPress={onRemove} /> : <View style={{ width: 22 }} />}
+    </View>
+  );
+}
+
+function SkillDeployRow({
+  styles,
+  row,
+  depth,
+  open,
+  onExpand,
+  onToggle,
+  onRemove,
+}: {
+  styles: Styles;
+  row: RowData;
+  depth: number;
+  open: boolean;
+  onExpand(): void;
+  onToggle(cell: CellData): void;
+  onRemove?(): void;
+}) {
+  return (
+    <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 3 }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${row.skill} 상세 보기`} style={{ flex: 1, minWidth: 0 }} onPress={onExpand}>
+        <Text style={styles.text} numberOfLines={1}>
+          {depth ? "  " : ""}
+          {row.inBucket ? "" : "👻 "}
+          {row.skill}
+        </Text>
+        <Text style={row.duplicateHarnesses.length ? styles.warning : styles.muted} numberOfLines={1}>
+          {row.harnesses.length ? `→ ${harnessList(row.harnesses)}` : "아직 아무 하네스도 못 봄"}
+          {row.duplicateHarnesses.length ? ` · 중복: ${harnessList(row.duplicateHarnesses)}` : ""}
+        </Text>
+      </Pressable>
+      {row.cells.map((cell) => (
+        <Chip
+          key={cell.targetId}
+          styles={styles}
+          glyph={STATE_GLYPH[cell.state]}
+          label={`${shortPath(targetPathOf(cell.targetId))}${cell.viaGroups.length ? " 📦" : ""}`}
+          hint={STATE_LABEL[cell.state]}
+          onPress={() => onToggle(cell)}
+        />
+      ))}
+      {onRemove ? <RemoveButton styles={styles} label={row.skill} onPress={onRemove} /> : <View style={{ width: 22 }} />}
+    </View>
+  );
+}
+
+function EntryDetails({ styles, row, depth }: { styles: Styles; row: RowData; depth: number }) {
+  return (
+    <View style={{ paddingLeft: depth * 14 + 14, paddingBottom: 6, gap: 2 }}>
+      {row.description ? <Text style={styles.muted}>{row.description}</Text> : null}
+      {row.cells.map((cell) => (
+        <Text key={cell.targetId} style={styles.muted}>
+          {STATE_GLYPH[cell.state]} {STATE_LABEL[cell.state]} · {cell.entry.path}
+          {cell.entry.linkTarget ? ` → ${cell.entry.linkTarget}` : ""}
+          {cell.viaGroups.length ? ` · 그룹: ${cell.viaGroups.map(groupTitle).join(", ")}` : ""}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+/** Target ids are stable catalog ids; their paths come from the shared catalog. */
+function targetPathOf(id: string): string {
+  return targetById(id)?.path ?? id;
+}
