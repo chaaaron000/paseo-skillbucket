@@ -61,7 +61,7 @@ export interface PlanOutput {
 export function plan({ bucketSkills, desired, targets, bucketSkillsDir }: PlanInput): PlanOutput {
   const names = new Set<string>([...bucketSkills, ...desired.keys()]);
   for (const target of targets) {
-    for (const [name, entry] of target.entries) if (!managedBy(target.def.id, name, entry.kind)) names.add(name);
+    for (const [name, entry] of target.entries) if (!entry.owner && !managedBy(target.def.id, name, entry.kind)) names.add(name);
   }
 
   const rows: RowData[] = [];

@@ -19,7 +19,7 @@ import {
 import { loadGroupDefs } from "./groups.ts";
 import { computedHash } from "./hash.ts";
 import { createLink, inspectEntry, removeLink, type EntryInfo } from "./links.ts";
-import { bucketSkillDir, bucketSkillsDir, homeDir, isValidSkillId, localDir, resolveUnder } from "./paths.ts";
+import { bucketSkillDir, bucketSkillsDir, homeDir, isInside, isValidSkillId, localDir, resolveUnder } from "./paths.ts";
 import { expandDesired, plan, type TargetSnapshot } from "./plan.ts";
 import { projectIdFor, writeGitExclude } from "./project-id.ts";
 import { parseSource, type GroupDef } from "./sources.ts";
@@ -92,10 +92,24 @@ interface Scanned {
   groupDefs: GroupDef[];
 }
 
+/** A link into another target folder of the scope takes the owner of the folder it points at. */
+function inheritOwners(targets: TargetSnapshot[]): void {
+  for (const target of targets) {
+    for (const entry of target.entries.values()) {
+      if (entry.kind !== "link-foreign" || !entry.realPath) continue;
+      const home = targets.find((other) => other !== target && isInside(other.absPath, entry.realPath!));
+      const original = home?.entries.get(path.basename(entry.realPath));
+      const owner = home && original?.kind === "dir" ? managedBy(home.def.id, path.basename(entry.realPath), "dir") : undefined;
+      if (owner) entry.owner = owner;
+    }
+  }
+}
+
 async function scanScope(resolved: ResolvedScope, advanced?: boolean): Promise<Scanned> {
   const tiers = tiersFor(advanced);
   const defs = targetsFor(resolved.kind, ["default", "advanced", "scan"]);
   const all = await Promise.all(defs.map((def) => scanTarget(def, resolved.base)));
+  inheritOwners(all);
   const columns = all.filter((target) => tiers.includes(target.def.tier));
   const [deploy, skills] = await Promise.all([readDeployFile(resolved.deployFile), listBucketSkills()]);
   const groupSet = await loadGroupDefs(skills);
@@ -117,7 +131,7 @@ export interface LabeledScope {
 function gatherInbox(scanned: Scanned, label: string, groups: Map<string, InboxItem>, external: MatrixData["external"]): void {
   for (const target of scanned.all) {
     for (const [name, entry] of target.entries) {
-      const owner = managedBy(target.def.id, name, entry.kind);
+      const owner = entry.owner ?? managedBy(target.def.id, name, entry.kind);
       if (owner) {
         external.push({ name, targetId: target.def.id, owner });
         continue;

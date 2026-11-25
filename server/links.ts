@@ -10,6 +10,11 @@ export interface EntryInfo {
   linkTarget?: string;
   /** Where the content really lives. Absent for none and broken links. */
   realPath?: string;
+  /**
+   * Set when this entry is a link to a folder another system manages in the same scope (e.g.
+   * ~/.claude/skills/paseo pointing at Paseo's own ~/.agents/skills/paseo): it is theirs too.
+   */
+  owner?: string;
 }
 
 /**

@@ -360,3 +360,13 @@ test("identical real copies in two folders are one detected skill; a different v
     assert.equal(entry.kind, "link-bucket");
   }
 });
+
+test("a link to a folder another system manages counts as theirs, not as something to collect", async () => {
+  const { createLink } = await import("../server/links.ts");
+  // Paseo installs real folders in ~/.agents/skills; ~/.claude/skills/paseo-help links to one.
+  await createLink(path.join(home, ".agents", "skills", "paseo-help"), path.join(home, ".claude", "skills", "paseo-help"));
+  const matrix = await loadMatrix(global);
+  assert.ok(!matrix.inbox.some((item) => item.name === "paseo-help"));
+  assert.ok(!matrix.rows.some((row) => row.skill === "paseo-help"));
+  assert.ok(matrix.external.some((item) => item.name === "paseo-help" && item.targetId === "g-claude"));
+});
