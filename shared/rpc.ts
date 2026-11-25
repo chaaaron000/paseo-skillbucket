@@ -70,6 +70,22 @@ const inboxItemSchema = z.object({
 });
 export type InboxItem = z.infer<typeof inboxItemSchema>;
 
+/** A group's deployment in this scope, summarized per target. */
+const groupViewSchema = z.object({
+  name: z.string(),
+  skills: z.array(z.string()),
+  cells: z.array(
+    z.object({
+      targetId: z.string(),
+      /** The group's own declaration asks for this target. */
+      desired: z.boolean(),
+      /** Member skills that are deployed there, by any declaration. */
+      deployed: z.number(),
+    }),
+  ),
+});
+export type GroupView = z.infer<typeof groupViewSchema>;
+
 const externalSchema = z.object({ name: z.string(), targetId: z.string(), owner: z.string() });
 
 const matrixSchema = z.object({
@@ -78,6 +94,7 @@ const matrixSchema = z.object({
   base: z.string(),
   targets: z.array(targetViewSchema),
   rows: z.array(rowSchema),
+  groups: z.array(groupViewSchema),
   inbox: z.array(inboxItemSchema),
   external: z.array(externalSchema),
   scannedAt: z.string(),
@@ -173,4 +190,31 @@ export const inboxCollect = defineRpc({
       }),
     ),
   }),
+});
+
+export const groupsList = defineRpc({
+  name: "skillbucket.groups.list",
+  input: z.object({}),
+  output: z.object({
+    groups: z.array(z.object({ name: z.string(), skills: z.array(z.string()) })),
+    skills: z.array(z.object({ name: z.string(), description: z.string().optional() })),
+  }),
+});
+
+export const groupSave = defineRpc({
+  name: "skillbucket.groups.save",
+  input: z.object({ name: z.string().min(1), skills: z.array(z.string()), renameFrom: z.string().optional() }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+export const groupDelete = defineRpc({
+  name: "skillbucket.groups.delete",
+  input: z.object({ name: z.string().min(1) }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+export const deployToggleGroup = defineRpc({
+  name: "skillbucket.deploy.toggle-group",
+  input: z.object({ scope: scopeSchema, group: z.string(), targetId: z.string(), on: z.boolean() }),
+  output: z.object({ ok: z.literal(true) }),
 });

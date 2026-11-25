@@ -1,0 +1,120 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Pressable, Text, View } from "react-native";
+
+export function makeStyles(theme: PluginTheme, compact: boolean) {
+  const c = theme.colors;
+  return {
+    colors: c,
+    screen: { flex: 1, backgroundColor: c.surface0 },
+    body: { padding: compact ? 12 : 20, gap: 16 },
+    title: { color: c.foreground, fontSize: compact ? 18 : 20, fontWeight: "600" as const },
+    heading: { color: c.foreground, fontSize: 15, fontWeight: "600" as const },
+    text: { color: c.foreground },
+    muted: { color: c.foregroundMuted, fontSize: 12 },
+    danger: { color: c.statusDanger, fontSize: 12 },
+    warning: { color: c.statusWarning, fontSize: 12 },
+    success: { color: c.statusSuccess, fontSize: 12 },
+    row: { flexDirection: "row" as const, alignItems: "center" as const, gap: 8, flexWrap: "wrap" as const },
+    card: { borderWidth: 1, borderColor: c.border, borderRadius: 10, backgroundColor: c.surface1, padding: 12, gap: 8 },
+    chip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: c.border },
+    chipActive: { backgroundColor: c.accent, borderColor: c.accent },
+    chipText: { color: c.foreground, fontSize: 13 },
+    chipTextActive: { color: c.accentForeground, fontSize: 13 },
+    button: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: c.surface2 },
+    buttonPrimary: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: c.accent },
+    buttonText: { color: c.foreground, fontSize: 13 },
+    buttonPrimaryText: { color: c.accentForeground, fontSize: 13, fontWeight: "600" as const },
+    input: {
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      color: c.foreground,
+      backgroundColor: c.surface0,
+      minWidth: compact ? 200 : 320,
+    },
+    gridRow: { flexDirection: "row" as const, borderBottomWidth: 1, borderColor: c.border, alignItems: "stretch" as const },
+    nameCell: { width: compact ? 170 : 260, paddingVertical: 8, paddingRight: 8, gap: 2 },
+    targetCell: { width: compact ? 96 : 140, paddingVertical: 8, alignItems: "center" as const, justifyContent: "center" as const },
+    glyph: { fontSize: 18 },
+    tabs: { flexDirection: "row" as const, gap: 4, borderBottomWidth: 1, borderColor: c.border },
+    tab: { paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 2, borderColor: "transparent" },
+    tabActive: { paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 2, borderColor: c.accent },
+  };
+}
+export type Styles = ReturnType<typeof makeStyles>;
+
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function Chip({ styles, label, active, onPress }: { styles: Styles; label: string; active: boolean; onPress(): void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      accessibilityLabel={label}
+      style={[styles.chip, active ? styles.chipActive : null]}
+      onPress={onPress}
+    >
+      <Text style={active ? styles.chipTextActive : styles.chipText}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function Button({
+  styles,
+  label,
+  onPress,
+  primary,
+  disabled,
+}: {
+  styles: Styles;
+  label: string;
+  onPress(): void;
+  primary?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      disabled={disabled}
+      style={[primary ? styles.buttonPrimary : styles.button, disabled ? { opacity: 0.4 } : null]}
+      onPress={onPress}
+    >
+      <Text style={primary ? styles.buttonPrimaryText : styles.buttonText}>{label}</Text>
+    </Pressable>
+  );
+}
+
+export function Tabs<T extends string>({
+  styles,
+  tabs,
+  value,
+  onChange,
+}: {
+  styles: Styles;
+  tabs: { id: T; label: string }[];
+  value: T;
+  onChange(value: T): void;
+}) {
+  return (
+    <View accessibilityRole="tablist" style={styles.tabs}>
+      {tabs.map((tab) => (
+        <Pressable
+          key={tab.id}
+          accessibilityRole="tab"
+          accessibilityState={{ selected: tab.id === value }}
+          accessibilityLabel={tab.label}
+          style={tab.id === value ? styles.tabActive : styles.tab}
+          onPress={() => onChange(tab.id)}
+        >
+          <Text style={tab.id === value ? styles.heading : styles.text}>{tab.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}

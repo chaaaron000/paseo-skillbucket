@@ -107,3 +107,37 @@ test("a real folder that other links point at is adopted after those links", asy
   assert.ok(results.every((value) => value.status === "adopted"), JSON.stringify(results));
   assert.equal((await inspectEntry(realOne, path.join(bucket, "skills"))).kind, "link-bucket");
 });
+
+test("groups: deploy as a unit, rename follows deployments, delete removes them", async () => {
+  const { saveGroup, deleteGroup, toggleGroupDeploy } = await import("../server/groups.ts");
+  await writeSkill(path.join(bucket, "skills", "g-one"), "group member one");
+  await writeSkill(path.join(bucket, "skills", "g-two"), "group member two");
+
+  await assert.rejects(saveGroup("unity", ["g-one", "not-there"]), /Not in the bucket/);
+  await saveGroup("unity", ["g-one", "g-two"]);
+  await toggleGroupDeploy(global, "unity", "g-claude", true);
+
+  let matrix = await loadMatrix(global);
+  let group = matrix.groups.find((value) => value.name === "unity")!;
+  assert.deepEqual(group.cells[0], { targetId: "g-claude", desired: true, deployed: 0 });
+  const cell = matrix.rows.find((row) => row.skill === "g-one")!.cells[0];
+  assert.equal(cell.state, "missing");
+  assert.deepEqual(cell.viaGroups, ["unity"]);
+  assert.equal(cell.direct, false);
+
+  await applyScope(global);
+  matrix = await loadMatrix(global);
+  group = matrix.groups.find((value) => value.name === "unity")!;
+  assert.equal(group.cells[0].deployed, 2);
+
+  await saveGroup("unity-dev", ["g-one", "g-two"], "unity");
+  assert.match(await readFile(path.join(bucket, "global.toml"), "utf8"), /group = "unity-dev"/);
+  assert.equal((await loadMatrix(global)).rows.find((row) => row.skill === "g-one")!.cells[0].state, "deployed");
+
+  await deleteGroup("unity-dev");
+  assert.doesNotMatch(await readFile(path.join(bucket, "global.toml"), "utf8"), /unity/);
+  assert.equal((await loadMatrix(global)).rows.find((row) => row.skill === "g-one")!.cells[0].state, "leftover");
+  await applyScope(global);
+  assert.equal(existsSync(path.join(home, ".claude", "skills", "g-one")), false);
+  assert.ok(existsSync(path.join(bucket, "skills", "g-one", "SKILL.md")));
+});

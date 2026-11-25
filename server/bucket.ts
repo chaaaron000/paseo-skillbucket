@@ -126,6 +126,19 @@ export async function readGroups(): Promise<Record<string, string[]>> {
   return out;
 }
 
+export async function writeGroups(groups: Record<string, string[]>): Promise<void> {
+  const out: Record<string, { skills: string[] }> = {};
+  for (const name of Object.keys(groups).sort((a, b) => a.localeCompare(b))) out[name] = { skills: [...new Set(groups[name])] };
+  await writeToml(path.join(bucketRoot(), "groups.toml"), { groups: out });
+}
+
+/** Every deployment file in the bucket: global and each project. */
+export async function allDeployFiles(): Promise<string[]> {
+  const dir = path.join(bucketRoot(), "projects");
+  const projects = existsSync(dir) ? (await readdir(dir)).filter((name) => name.endsWith(".toml")) : [];
+  return [globalDeployFile(), ...projects.map((name) => path.join(dir, name))];
+}
+
 export async function readSkillMeta(): Promise<Record<string, SkillMeta>> {
   const data = await readToml(path.join(bucketRoot(), "bucket.toml"));
   return JSON.parse(JSON.stringify(data.skills ?? {})) as Record<string, SkillMeta>;
