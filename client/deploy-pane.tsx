@@ -56,8 +56,8 @@ export function DeployPane({
   onToggleSkill(row: RowData, cell: CellData): void;
   onToggleGroup(group: string, targetId: string, on: boolean): void;
   onRemove(item: { skill?: string; group?: string }): void;
-  /** Take every listed skill's own deployment out of the scope; they stay in the bucket. */
-  onReturnToBucket(skills: string[]): void;
+  /** Take these group and skill deployments out of the scope; the skills stay in the bucket. */
+  onReturnToBucket(items: { skill?: string; group?: string }[]): void;
   /** Collect or adopt skills detected in this scope's folders. */
   onCollect(items: InboxItem[], intent: CollectIntent): void;
   error?: string;
@@ -73,12 +73,15 @@ export function DeployPane({
   const rowsBySkill = new Map((matrix?.rows ?? []).map((row) => [row.skill, row]));
   const byId = new Map((matrix?.groups ?? []).map((group) => [group.name, group]));
   const declaredGroups = (matrix?.groups ?? []).filter((group) => group.cells.some((cell) => cell.desired));
-  const directRows = (matrix?.rows ?? []).filter((row) => row.cells.some((cell) => cell.direct));
   const leaving = (matrix?.rows ?? []).filter(
     (row) => !row.cells.some((cell) => cell.desired) && row.cells.some((cell) => cell.state === "leftover" || cell.state === "broken"),
   );
   const detected = matrix?.inbox ?? [];
-  const sections = groupBySource(directRows, matrix?.groups ?? []);
+  const tree = buildSourceTree(matrix?.rows ?? [], matrix?.groups ?? []);
+  // The user's own groups mix sources, so they are listed on their own below the source tree.
+  const ownGroups = declaredGroups.filter((group) => group.kind === "user" && !group.parent);
+  const listedCount = tree.reduce((sum, section) => sum + section.total, 0);
+  const deployedCount = tree.reduce((sum, section) => sum + section.deployed, 0);
   // Source sections start open; a click folds one away.
   const [folded, setFolded] = useRememberedSet("deploy-folded");
   const fold = (key: string) => {
@@ -172,14 +175,65 @@ export function DeployPane({
 
       <DropZone id="deploy" styles={styles} onDrop={onDrop} style={{ flex: 1, borderRadius: 10, borderWidth: 1, borderColor: styles.colors.border, borderStyle: "dashed" as const }}>
         <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 8, gap: 2, paddingBottom: 24 }}>
-          {matrix && !declaredGroups.length && !directRows.length && !leaving.length && !detected.length ? (
+          {matrix && !tree.length && !ownGroups.length && !leaving.length && !detected.length ? (
             <Text style={[styles.muted, { padding: 16, textAlign: "center" as const }]}>
               왼쪽 버킷에서 스킬이나 그룹을 여기로 끌어다 놓거나 → 버튼을 누르세요.
             </Text>
           ) : null}
 
-          {declaredGroups.length ? <Section styles={styles} label="그룹" /> : null}
-          {declaredGroups.map((group) => {
+          {tree.length ? <Section styles={styles} label={`배포 ${deployedCount}/${listedCount}`} /> : null}
+          {tree.map((section) => {
+            const key = `src:${section.id}`;
+            const isOpen = !folded.has(key);
+            return (
+              <View key={key}>
+                <SourceHeader
+                  styles={styles}
+                  icon={section.id ? "🔗" : "·"}
+                  label={section.label}
+                  count={section.total}
+                  deployed={section.deployed}
+                  group={section.group}
+                  inherited={new Set()}
+                  open={isOpen}
+                  onPress={() => fold(key)}
+                  onToggleGroup={(targetId, on) => section.group && onToggleGroup(section.group.name, targetId, on)}
+                  onReturn={() => onReturnToBucket(returnItems(section))}
+                />
+                {isOpen
+                  ? [
+                      ...section.rows.map((row) => skillRow(row, 1, `s:${row.skill}`, isDirect(row))),
+                      ...section.subs.map((sub) => {
+                        const subKey = `${key}/${sub.label}`;
+                        const subOpen = !folded.has(subKey);
+                        return (
+                          <View key={subKey}>
+                            <SourceHeader
+                              styles={styles}
+                              icon="📁"
+                              label={sub.label}
+                              count={sub.rows.length}
+                              deployed={sub.rows.filter(isDeployed).length}
+                              group={sub.group}
+                              inherited={sub.group ? inherited(sub.group) : new Set()}
+                              depth={1}
+                              open={subOpen}
+                              onPress={() => fold(subKey)}
+                              onToggleGroup={(targetId, on) => sub.group && onToggleGroup(sub.group.name, targetId, on)}
+                              onReturn={() => onReturnToBucket(returnItems({ ...section, rows: sub.rows, subs: [], group: sub.group }))}
+                            />
+                            {subOpen ? sub.rows.map((row) => skillRow(row, 2, `s:${row.skill}`, isDirect(row))) : null}
+                          </View>
+                        );
+                      }),
+                    ]
+                  : null}
+              </View>
+            );
+          })}
+
+          {ownGroups.length ? <Section styles={styles} label="내 그룹" /> : null}
+          {ownGroups.map((group) => {
             const key = `g:${group.name}`;
             const subgroups = (matrix?.groups ?? []).filter((child) => child.parent === group.name);
             const inSubgroups = new Set(subgroups.flatMap((child) => child.skills));
@@ -213,51 +267,6 @@ export function DeployPane({
                         .map((skill) => rowsBySkill.get(skill))
                         .filter((row): row is RowData => Boolean(row))
                         .map((row) => skillRow(row, 1, `${key}:${row.skill}`, false)),
-                    ]
-                  : null}
-              </View>
-            );
-          })}
-
-          {directRows.length ? <Section styles={styles} label={`스킬 ${directRows.length}`} /> : null}
-          {sections.map((section) => {
-            const key = `src:${section.id}`;
-            const isOpen = !folded.has(key);
-            return (
-              <View key={key}>
-                <SourceHeader
-                  styles={styles}
-                  icon={section.id ? "🔗" : "·"}
-                  label={section.label}
-                  count={section.total}
-                  deployed={section.deployed}
-                  open={isOpen}
-                  onPress={() => fold(key)}
-                  onReturn={() => onReturnToBucket([...section.rows, ...section.subgroups.flatMap((sub) => sub.rows)].map((row) => row.skill))}
-                />
-                {isOpen
-                  ? [
-                      ...section.rows.map((row) => skillRow(row, 1, `s:${row.skill}`, true)),
-                      ...section.subgroups.map((sub) => {
-                        const subKey = `${key}/${sub.label}`;
-                        const subOpen = !folded.has(subKey);
-                        return (
-                          <View key={subKey}>
-                            <SourceHeader
-                              styles={styles}
-                              icon="📁"
-                              label={sub.label}
-                              count={sub.rows.length}
-                              deployed={sub.rows.filter(isDeployed).length}
-                              depth={1}
-                              open={subOpen}
-                              onPress={() => fold(subKey)}
-                              onReturn={() => onReturnToBucket(sub.rows.map((row) => row.skill))}
-                            />
-                            {subOpen ? sub.rows.map((row) => skillRow(row, 2, `s:${row.skill}`, true)) : null}
-                          </View>
-                        );
-                      }),
                     ]
                   : null}
               </View>
@@ -356,45 +365,84 @@ function isDeployed(row: RowData): boolean {
   return wanted.length > 0 && wanted.every((cell) => cell.state === "deployed");
 }
 
+/** The row's own declaration asks for some folder (it can be taken out on its own). */
+function isDirect(row: RowData): boolean {
+  return row.cells.some((cell) => cell.direct);
+}
+
+/** A source group's own declaration turns on some folder in this scope. */
+function isDeclared(group: GroupView | undefined): boolean {
+  return Boolean(group?.cells.some((cell) => cell.desired));
+}
+
 interface SourceSection {
   /** Source group id, or "" for skills with no recorded source. */
   id: string;
   label: string;
+  /** The repository's group, when it is deployed as a whole. */
+  group?: GroupView;
   rows: RowData[];
-  subgroups: { label: string; rows: RowData[] }[];
+  subs: { label: string; group?: GroupView; rows: RowData[] }[];
   total: number;
   deployed: number;
 }
 
 /**
- * Sorts individually deployed skills under the source they came from, and its subfolder, like
- * the bucket tree. Skills with no recorded source come last, together.
+ * Everything deployed in the scope by source: skills deployed one by one and skills deployed
+ * through their repository or subfolder group, each listed once under the source it came from.
+ * Skills with no recorded source come last together.
  */
-function groupBySource(rows: RowData[], groups: GroupView[]): SourceSection[] {
+function buildSourceTree(rows: RowData[], groups: GroupView[]): SourceSection[] {
+  const rowsBySkill = new Map(rows.map((row) => [row.skill, row]));
   const sources = groups.filter((group) => group.kind === "source");
   const sections = new Map<string, SourceSection>();
   const section = (id: string, label: string) => {
-    if (!sections.has(id)) sections.set(id, { id, label, rows: [], subgroups: [], total: 0, deployed: 0 });
+    if (!sections.has(id)) sections.set(id, { id, label, rows: [], subs: [], total: 0, deployed: 0 });
     return sections.get(id)!;
   };
-  for (const row of rows) {
-    // The most specific source group holding the skill: a subfolder before its repository.
+  const placed = new Set<string>();
+  const place = (row: RowData) => {
+    if (placed.has(row.skill)) return;
+    placed.add(row.skill);
     const holders = sources.filter((group) => group.skills.includes(row.skill));
     const sub = holders.find((group) => group.parent);
-    const root = sub ? sources.find((group) => group.name === sub.parent) : holders.find((group) => !group.parent);
-    const target = root ? section(root.name, groupTitle(root.name)) : section("", "출처 모름");
+    const rootId = sub?.parent ?? holders.find((group) => !group.parent)?.name;
+    const target = rootId ? section(rootId, groupTitle(rootId)) : section("", "출처 모름");
+    if (rootId) target.group = sources.find((group) => group.name === rootId);
     if (sub) {
-      let entry = target.subgroups.find((value) => value.label === sub.label);
-      if (!entry) target.subgroups.push((entry = { label: sub.label, rows: [] }));
+      let entry = target.subs.find((value) => value.label === sub.label);
+      if (!entry) target.subs.push((entry = { label: sub.label, group: sub, rows: [] }));
       entry.rows.push(row);
     } else {
       target.rows.push(row);
     }
     target.total++;
     if (isDeployed(row)) target.deployed++;
+  };
+
+  // Members of source groups deployed as a whole, then skills deployed on their own.
+  for (const group of sources.filter(isDeclared)) {
+    for (const skill of group.skills) {
+      const row = rowsBySkill.get(skill);
+      if (row) place(row);
+    }
   }
-  for (const value of sections.values()) value.subgroups.sort((a, b) => a.label.localeCompare(b.label));
+  for (const row of rows.filter(isDirect)) place(row);
+
+  for (const value of sections.values()) {
+    // Only a repository deployed as a whole shows its group switches; others just hold skills.
+    if (!isDeclared(value.group)) value.group = undefined;
+    for (const sub of value.subs) if (!isDeclared(sub.group) && !value.group) sub.group = undefined;
+    value.subs.sort((a, b) => a.label.localeCompare(b.label));
+  }
   return [...sections.values()].sort((a, b) => (a.id === "" ? 1 : b.id === "" ? -1 : a.label.localeCompare(b.label)));
+}
+
+/** What "back to bucket" takes out: the source's group declarations and its skills' own ones. */
+function returnItems(section: SourceSection): { skill?: string; group?: string }[] {
+  const groups = [section.group, ...section.subs.map((sub) => sub.group)].filter(isDeclared).map((group) => ({ group: group!.name }));
+  const skills = [...section.rows, ...section.subs.flatMap((sub) => sub.rows)].filter(isDirect).map((row) => ({ skill: row.skill }));
+  return [...groups, ...skills];
 }
 
 function SourceHeader({
@@ -403,9 +451,12 @@ function SourceHeader({
   label,
   count,
   deployed,
+  group,
+  inherited,
   depth = 0,
   open,
   onPress,
+  onToggleGroup,
   onReturn,
 }: {
   styles: Styles;
@@ -413,37 +464,67 @@ function SourceHeader({
   label: string;
   count: number;
   deployed: number;
+  /** Set when this source (or subfolder) is deployed as a group: its folder switches show here. */
+  group?: GroupView;
+  /** Folders an enclosing group already turns on. */
+  inherited: Set<string>;
   depth?: number;
   open: boolean;
   onPress(): void;
-  /** Take every skill under this header out of the scope, back to bucket-only. */
+  onToggleGroup(targetId: string, on: boolean): void;
+  /** Take everything under this header out of the scope, back to bucket-only. */
   onReturn(): void;
 }) {
+  const total = group?.skills.length ?? count;
   return (
-    <View style={[styles.row, { flexWrap: "nowrap" as const, paddingLeft: depth * 14, paddingVertical: 4 }]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`${label} ${open ? "접기" : "펼치기"}`}
-        style={{ flex: 1, minWidth: 0 }}
-        onPress={onPress}
-      >
-        <Text style={styles.text} numberOfLines={1}>
-          {open ? "▾" : "▸"} {icon} {label}{" "}
-          <Text style={deployed === count ? styles.success : styles.muted}>
-            {deployed}/{count} 배포됨
+    <View style={{ paddingLeft: depth * 14, paddingVertical: 4, gap: 2 }}>
+      <View style={[styles.row, { flexWrap: "nowrap" as const }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={`${label} ${open ? "접기" : "펼치기"}`}
+          style={{ flex: 1, minWidth: 140 }}
+          onPress={onPress}
+        >
+          <Text style={styles.text} numberOfLines={1}>
+            {open ? "▾" : "▸"} {icon} {label}{" "}
+            <Text style={deployed === count ? styles.success : styles.muted}>
+              {deployed}/{count}
+            </Text>
           </Text>
-        </Text>
-      </Pressable>
-      <HintPressable
-        styles={styles}
-        accessibilityLabel={`${label} 버킷으로 되돌리기`}
-        hint={`${count}개 스킬의 배포를 이 범위에서 빼고, 미리보기를 거쳐 링크를 지웁니다. 버킷에는 남습니다.`}
-        style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
-        onPress={onReturn}
-      >
-        <Text style={[styles.muted, { fontSize: 11 }]}>↩ 버킷으로</Text>
-      </HintPressable>
+          {group ? <Text style={styles.muted}>📦 그룹으로 배포됨 · 새로 담는 스킬도 자동 포함</Text> : null}
+        </Pressable>
+        {group ? (
+          <ChipRow>
+            {group.cells.map((cell) => {
+              const fromParent = inherited.has(cell.targetId);
+              const on = cell.desired || fromParent;
+              const glyph = on ? (cell.deployed === total ? "✅" : "➕") : cell.deployed > 0 ? "◐" : "⬜";
+              const state = cell.desired ? "켜짐" : fromParent ? "상위 그룹으로 켜짐" : "꺼짐";
+              return (
+                <Chip
+                  key={cell.targetId}
+                  styles={styles}
+                  targetId={cell.targetId}
+                  glyph={glyph}
+                  label={`${shortPath(targetPathOf(cell.targetId))} ${cell.deployed}/${total}${fromParent && !cell.desired ? "↑" : ""}`}
+                  state={`그룹 ${state}, 스킬 ${cell.deployed}/${total}개 배포됨`}
+                  onPress={() => onToggleGroup(cell.targetId, !cell.desired)}
+                />
+              );
+            })}
+          </ChipRow>
+        ) : null}
+        <HintPressable
+          styles={styles}
+          accessibilityLabel={`${label} 버킷으로 되돌리기`}
+          hint="이 출처의 배포를 이 범위에서 모두 빼고(그룹 배포 포함), 미리보기를 거쳐 링크를 지웁니다. 버킷에는 남습니다."
+          style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: styles.colors.border }}
+          onPress={onReturn}
+        >
+          <Text style={[styles.muted, { fontSize: 11 }]}>↩ 버킷으로</Text>
+        </HintPressable>
+      </View>
     </View>
   );
 }

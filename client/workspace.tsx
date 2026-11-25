@@ -83,7 +83,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
   const removeMany = useRpc(deployRemoveMany);
   // Taking a whole source back to the bucket: drop the declarations, then show the link removals.
   const returnToBucket = useMutation({
-    mutationFn: (skills: string[]) => removeMany({ scope, items: skills.map((skill) => ({ skill })) }),
+    mutationFn: (items: { skill?: string; group?: string }[]) => removeMany({ scope, items }),
     onSuccess: async () => {
       await queryClient.invalidateQueries();
       setPlanOpen(true);
@@ -151,7 +151,7 @@ export function BucketWorkspace({ styles, compact, lockedScope }: { styles: Styl
       }}
       onToggleGroup={(group, targetId, on) => toggleGroupCell.mutate({ group, targetId, on })}
       onRemove={(item) => removeItem.mutate(item)}
-      onReturnToBucket={(skills) => returnToBucket.mutate(skills)}
+      onReturnToBucket={(items) => items.length && returnToBucket.mutate(items)}
       onCollect={(items, intent) => setCollectRequest({ items, intent })}
       error={matrix.error ? errorText(matrix.error) : undefined}
     />
