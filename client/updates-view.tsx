@@ -1,32 +1,43 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { updatesApply, updatesCheck } from "../shared/rpc.ts";
-import { Button, errorText, type Styles } from "./ui.tsx";
+import { importDiscard, updatesApply, updatesPoll, updatesStart, type UpdateCheckData } from "../shared/rpc.ts";
+import type { NameSet } from "../shared/types.ts";
+import { Button, CheckMark, IconLine, errorText, type Styles } from "./ui.tsx";
+import { formatElapsed, useJob } from "./use-job.ts";
 
-type Updates = RpcOutput<typeof updatesCheck>;
+type Updates = UpdateCheckData;
 
-/** Fetches every recorded source and offers the skills whose content changed. */
+/**
+ * Fetches every recorded source and offers the skills whose content changed. The check runs as a
+ * server job, so closing the dialog does not stop it; reopening shows where it is.
+ */
 export function UpdatesView({ styles }: { styles: Styles }) {
   const toast = useToast();
   const queryClient = useQueryClient();
-  const check = useRpc(updatesCheck);
+  const discard = useRpc(importDiscard);
   const apply = useRpc(updatesApply);
   const [updates, setUpdates] = useState<Updates | null>(null);
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [chosen, setChosen] = useState<NameSet>(new Set());
 
-  const runCheck = useMutation({
-    mutationFn: () => check({}),
-    onSuccess: (data) => {
+  const runCheck = useJob("updates-check", useRpc(updatesStart), useRpc(updatesPoll), {
+    onDone: (data: Updates) => {
       setUpdates(data);
       setChosen(new Set(data.updates.filter((update) => !update.locallyModified).map((update) => update.name)));
       if (!data.updates.length && !data.errors.length) toast.show("모든 스킬이 최신입니다.", { variant: "success" });
     },
-    onError: (error) => toast.error(errorText(error)),
+    onFailed: (message) => toast.error(message),
+    discard: (data) => {
+      for (const stageId of new Set(data.updates.map((update) => update.stageId))) void discard({ stageId }).catch(() => undefined);
+    },
   });
+  const checkLabel = () => {
+    const progress = runCheck.progress;
+    const count = progress && progress.total ? ` ${Math.min(progress.done + 1, progress.total)}/${progress.total}` : "";
+    return `확인 중${count}… ${formatElapsed(runCheck.elapsedSeconds)}`;
+  };
   const runApply = useMutation({
     mutationFn: () =>
       apply({ items: (updates?.updates ?? []).filter((update) => chosen.has(update.name)).map(({ stageId, name }) => ({ stageId, name })) }),
@@ -44,10 +55,17 @@ export function UpdatesView({ styles }: { styles: Styles }) {
     <View style={{ gap: 10 }}>
       <Text style={styles.muted}>
         출처가 기록된 스킬의 저장소를 다시 받아 비교합니다. 업데이트하면 버킷 원본이 바뀌고, 배포된 링크에 바로 반영됩니다. 출처를 모르는
-        스킬은 그 저장소를 설치창에서 다시 받으면 출처가 연결됩니다.
+        스킬은 버킷 패널의 "출처 자동 찾기"로 연결하거나, 그 저장소를 다시 가져오면 연결됩니다.
       </Text>
       <View style={styles.row}>
-        <Button styles={styles} label={runCheck.isPending ? "확인 중…" : "업데이트 확인"} disabled={runCheck.isPending} onPress={() => runCheck.mutate()} />
+        <Button
+          styles={styles}
+          icon="RefreshCw"
+          label={runCheck.running ? checkLabel() : "업데이트 확인"}
+          disabled={runCheck.running}
+          onPress={() => void runCheck.run({}, undefined)}
+        />
+        {runCheck.running ? <Button styles={styles} variant="ghost" label="취소" onPress={runCheck.cancel} /> : null}
       </View>
       {updates?.errors.map((error) => (
         <Text key={error.source} style={styles.danger}>
@@ -62,7 +80,7 @@ export function UpdatesView({ styles }: { styles: Styles }) {
             accessibilityRole="checkbox"
             accessibilityState={{ checked: on }}
             accessibilityLabel={update.name}
-            style={styles.row}
+            style={[styles.line, { alignItems: "flex-start" as const }]}
             onPress={() => {
               const next = new Set(chosen);
               if (on) next.delete(update.name);
@@ -70,13 +88,17 @@ export function UpdatesView({ styles }: { styles: Styles }) {
               setChosen(next);
             }}
           >
-            <Text style={styles.text}>{on ? "☑" : "☐"}</Text>
-            <View style={{ flexShrink: 1 }}>
+            <View style={{ paddingTop: 1 }}>
+              <CheckMark styles={styles} state={on ? "on" : "off"} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={styles.text}>
                 {update.name} <Text style={styles.muted}>· {update.source}</Text>
               </Text>
               {update.locallyModified ? (
-                <Text style={styles.warning}>⚠️ 버킷에서 직접 고친 내용이 있습니다. 업데이트하면 덮어씁니다(Git 백업에는 남음).</Text>
+                <IconLine styles={styles} icon="TriangleAlert" tone="warning">
+                  <Text style={styles.warning}>버킷에서 직접 고친 내용이 있습니다. 업데이트하면 덮어씁니다(Git 백업에는 남음).</Text>
+                </IconLine>
               ) : null}
             </View>
           </Pressable>
@@ -86,7 +108,7 @@ export function UpdatesView({ styles }: { styles: Styles }) {
         <View style={styles.row}>
           <Button
             styles={styles}
-            primary
+            variant="primary"
             label={runApply.isPending ? "업데이트 중…" : `선택한 ${chosen.size}개 업데이트`}
             disabled={!chosen.size || runApply.isPending}
             onPress={() => runApply.mutate()}

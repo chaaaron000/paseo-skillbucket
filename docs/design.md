@@ -22,7 +22,7 @@
 | `skills` CLI로 담기 + 검토 + 자동 그룹, 로컬 폴더 | 완료 | `server/importer.ts`, `client/add-view.tsx` |
 | 업데이트 확인·적용 | 완료 | `checkUpdates` |
 | 워크스페이스 Skills 패널, 사이드바 배지 | 완료 | `client/workspace-panel.tsx`, `index.client.tsx` |
-| 복사 fallback (ledger) | 하지 않음 | 10장 7번: junction 실패 환경이 확인되기 전까지 보류 |
+| 복사 배포 (ledger) 및 경로별 링크↔복사 전환 | 완료 | `server/ledger.ts`, `server/links.ts`, `server/plan.ts`, `client/deploy-pane.tsx` |
 | 고급 타깃 카탈로그 사용자 오버라이드 | 미구현 | |
 | 다국어 (현재 한국어 UI) | 미구현 | |
 | UI 실사용 검증 | 미확인 | 화면은 사용자 확인 필요 |
@@ -127,7 +127,7 @@ targets = [".claude/skills"]
 |---|---|---|
 | global | `~/.claude/skills` | Claude Code, OpenCode, (omp 옵트인) |
 | global | `~/.agents/skills` | Codex, OpenCode, Copilot CLI, omp, Pi, Gemini CLI |
-| global | `~/.gemini/config/skills` | Antigravity |
+| global | `~/.gemini/config/skills` | Antigravity (복사 배포 + ledger) |
 | project | `.claude/skills` | Claude Code, OpenCode, Copilot CLI, omp |
 | project | `.agents/skills` | Codex, OpenCode, Copilot CLI, omp, Pi, Antigravity, Gemini CLI |
 
@@ -379,4 +379,4 @@ paseo-skillbucket/
 4. **`skills` CLI 의존**: 받아오기를 CLI에 위임하는 방식(6.2 A)으로 갈지, 처음부터 자체 `git clone` 구현만 할지. 위임하면 지원 소스가 넓지만 Node 22.20+와 외부 CLI 버전에 의존한다.
 5. **글로벌과 프로젝트 중복**: 같은 스킬이 글로벌과 프로젝트에 모두 배포되면 하네스별로 처리 방식이 다르다(Claude Code는 personal 우선, Copilot은 project 우선, Codex는 둘 다 표시). 경고만 할지, 막을지.
 6. **Antigravity 글로벌 타깃을 기본에 포함할지**: 지금 활성화된 provider라서 포함했지만, 필요 없으면 고급 타깃으로 내린다.
-7. **복사 fallback 허용 여부**: junction이 실패하는 환경이 실제로 있는지 확인되기 전까지는 복사를 끄고 오류로 처리하는 편이 상태가 단순하다.
+7. ~~복사 fallback 허용 여부~~ → **결정(2026-12-11): 글로벌 Antigravity 타깃(`~/.gemini/config/skills`)에 복사 배포 + `ledger.json` 도입.** agy 1.5.29 실측 결과 Windows NTFS Junction을 스캔에서 무시하고, `~/.skillbucket` 외부 경로는 `read_file` 시스템 보호 경계에 차단됨을 확인.

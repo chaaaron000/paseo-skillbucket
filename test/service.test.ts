@@ -51,7 +51,7 @@ test("collect and adopt a hand-installed skill, then undeploy it without touchin
   const row = matrix.rows.find((value) => value.skill === "hand-made")!;
   assert.equal(row.inBucket, true);
   assert.equal(row.description, "made by hand");
-  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "off", "off"]);
+  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "off", "off", "off"]);
   assert.deepEqual(row.harnesses, ["claude", "opencode"]);
   assert.equal(matrix.inbox.length, 0);
 
@@ -175,21 +175,66 @@ test("a drop deploys to the scope's default targets; defaults can change; remove
   await writeSkill(path.join(bucket, "skills", "dropped"), "dropped skill");
 
   let matrix = await loadMatrix(global);
-  assert.deepEqual(matrix.defaults, ["g-claude", "g-agents"]);
+  assert.deepEqual(matrix.defaults, ["g-claude", "g-agents", "g-antigravity"]);
   await addToScope(global, { skill: "dropped" });
   const states = async () => (await loadMatrix(global)).rows.find((row) => row.skill === "dropped")!.cells.map((cell) => `${cell.targetId}:${cell.state}`);
-  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-antigravity:off"]);
+  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-gemini:off", "g-antigravity:missing", "g-copilot:off"]);
 
-  await setDefaultTargets(global, ["g-antigravity"]);
+  await setDefaultTargets(global, ["g-gemini"]);
   matrix = await loadMatrix(global);
-  assert.deepEqual(matrix.defaults, ["g-antigravity"]);
+  assert.deepEqual(matrix.defaults, ["g-gemini"]);
   await addToScope(global, { skill: "dropped" });
-  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-antigravity:missing"]);
+  assert.deepEqual(await states(), ["g-claude:missing", "g-agents:missing", "g-gemini:missing", "g-antigravity:missing", "g-copilot:off"]);
 
   await removeFromScope(global, { skill: "dropped" });
-  assert.deepEqual(await states(), ["g-claude:off", "g-agents:off", "g-antigravity:off"]);
+  assert.deepEqual(await states(), ["g-claude:off", "g-agents:off", "g-gemini:off", "g-antigravity:off", "g-copilot:off"]);
   await assert.rejects(addToScope(global, { group: "no-such-group" }), /No such group/);
   await setDefaultTargets(global, ["g-claude", "g-agents"]);
+});
+
+test("an advanced target turned on for a skill or as a default stays visible in basic view", async () => {
+  const { setDefaultTargets } = await import("../server/service.ts");
+  await writeSkill(path.join(bucket, "skills", "advanced-only"), "deployed to an advanced folder");
+  const before = await loadMatrix(global);
+  assert.ok(!before.targets.some((target) => target.id === "g-pi"));
+
+  await toggleDeploy(global, "advanced-only", "g-pi", true);
+  const basic = await loadMatrix(global);
+  const advanced = await loadMatrix(global, true);
+  assert.ok(basic.targets.some((target) => target.id === "g-pi"));
+  assert.equal(basic.rows.find((row) => row.skill === "advanced-only")!.cells.find((cell) => cell.targetId === "g-pi")?.state, "missing");
+  assert.equal(basic.pendingCount, before.pendingCount + 1);
+  assert.equal(advanced.pendingCount, basic.pendingCount);
+
+  await applyScope(global);
+  const applied = await loadMatrix(global);
+  assert.equal(applied.pendingCount, 0);
+  assert.equal(applied.rows.find((row) => row.skill === "advanced-only")!.cells.find((cell) => cell.targetId === "g-pi")?.state, "deployed");
+
+  // Turning it off keeps the column visible as leftover until applied, then hides it again.
+  await toggleDeploy(global, "advanced-only", "g-pi", false);
+  const leftover = await loadMatrix(global);
+  assert.equal(leftover.rows.find((row) => row.skill === "advanced-only")!.cells.find((cell) => cell.targetId === "g-pi")?.state, "leftover");
+  await applyScope(global);
+  assert.ok(!(await loadMatrix(global)).targets.some((target) => target.id === "g-pi"));
+
+  // An advanced target turned on in default targets also stays visible in basic view.
+  await setDefaultTargets(global, ["g-claude", "g-agents", "g-omp"]);
+  assert.ok((await loadMatrix(global)).targets.some((target) => target.id === "g-omp"));
+  await setDefaultTargets(global, ["g-claude", "g-agents"]);
+  assert.ok(!(await loadMatrix(global)).targets.some((target) => target.id === "g-omp"));
+});
+
+test("a wanted place taken by something else is a conflict, not a pending change", async () => {
+  await writeSkill(path.join(bucket, "skills", "blocked"), "bucket version");
+  await writeSkill(path.join(home, ".claude", "skills", "blocked"), "somebody else's folder");
+  const before = await loadMatrix(global);
+  await toggleDeploy(global, "blocked", "g-claude", true);
+  const after = await loadMatrix(global);
+  assert.equal(after.conflictCount, before.conflictCount + 1);
+  assert.equal(after.pendingCount, before.pendingCount);
+  await toggleDeploy(global, "blocked", "g-claude", false);
+  await rm(path.join(home, ".claude", "skills", "blocked"), { recursive: true });
 });
 
 test("consolidating a manager that linked each skill into many harness folders", async () => {
@@ -236,7 +281,7 @@ test("consolidating a manager that linked each skill into many harness folders",
   // The manager's own copies are untouched, so it can restore its links if needed.
   assert.ok(existsSync(path.join(manager, "spread", "SKILL.md")));
   const row = (await loadMatrix(global)).rows.find((value) => value.skill === "spread")!;
-  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "deployed", "off"]);
+  assert.deepEqual(row.cells.map((cell) => cell.state), ["deployed", "deployed", "off", "off", "off"]);
 });
 
 test("two different skills with one name in one batch: the second is a conflict, not dropped", async () => {
@@ -382,4 +427,142 @@ test("returning a source's skills to the bucket drops all their own deployments 
   assert.doesNotMatch(toml, /back-a|back-b/);
   assert.match(toml, /stays/);
   assert.ok(existsSync(path.join(bucket, "skills", "back-a", "SKILL.md")), "still in the bucket");
+});
+
+test("a cancelled source search stops before searching and reports it", async () => {
+  const { discoverSources } = await import("../server/discover.ts");
+  await writeSkill(path.join(bucket, "skills", "unknown-origin"), "from nobody knows where");
+  const controller = new AbortController();
+  const seen: { done: number; total: number }[] = [];
+  controller.abort();
+  await assert.rejects(
+    discoverSources(["unknown-origin"], undefined, { signal: controller.signal, progress: (value) => seen.push(value) }),
+    /Cancelled/,
+  );
+  assert.deepEqual(seen, [{ done: 0, total: 1 }]);
+});
+
+test("Antigravity global target deploys real copies, migrates existing junctions, tracks updates, and guards drift", async () => {
+  const { lstat } = await import("node:fs/promises");
+  const { createLink } = await import("../server/links.ts");
+  const { removeFromBucket } = await import("../server/remove.ts");
+  const skillDir = path.join(bucket, "skills", "agy-copy");
+  await writeSkill(skillDir, "v1");
+  const agyPath = path.join(home, ".gemini", "config", "skills", "agy-copy");
+
+  // Pre-existing junction (from an older version) migrates cleanly to a real copy on apply.
+  await createLink(skillDir, agyPath);
+  await toggleDeploy(global, "agy-copy", "g-antigravity", true);
+  let cell = (await loadMatrix(global)).rows.find((row) => row.skill === "agy-copy")!.cells.find((c) => c.targetId === "g-antigravity")!;
+  assert.equal(cell.state, "outdated");
+
+  let results = await applyScope(global);
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+  assert.equal((await lstat(agyPath)).isSymbolicLink(), false);
+  cell = (await loadMatrix(global)).rows.find((row) => row.skill === "agy-copy")!.cells.find((c) => c.targetId === "g-antigravity")!;
+  assert.equal(cell.state, "deployed");
+  assert.equal(cell.entry.kind, "copy-bucket");
+
+  // Bucket removal treats owned copies as in-use.
+  const [rmPreview] = await removeFromBucket(["agy-copy"], [{ scope: global, label: "전역" }], true);
+  assert.equal(rmPreview.status, "in-use");
+  assert.deepEqual(rmPreview.usedAt, ["전역 · .gemini/config/skills"]);
+
+  // Updating the bucket marks the copy outdated and updates it on apply.
+  await writeSkill(skillDir, "v2");
+  cell = (await loadMatrix(global)).rows.find((row) => row.skill === "agy-copy")!.cells.find((c) => c.targetId === "g-antigravity")!;
+  assert.equal(cell.state, "outdated");
+  results = await applyScope(global);
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+  assert.match(await readFile(path.join(agyPath, "SKILL.md"), "utf8"), /v2/);
+
+  // Editing the copy on disk raises a drift conflict and prevents overwrite or undeploy removal.
+  await writeSkill(agyPath, "edited locally");
+  await toggleDeploy(global, "agy-copy", "g-antigravity", false);
+  const driftedMatrix = await loadMatrix(global);
+  cell = driftedMatrix.rows.find((row) => row.skill === "agy-copy")!.cells.find((c) => c.targetId === "g-antigravity")!;
+  assert.equal(cell.state, "drifted");
+  assert.ok(driftedMatrix.conflictCount >= 1);
+  results = await applyScope(global);
+  assert.equal(results.filter((r) => r.action.skill === "agy-copy").length, 0);
+  assert.match(await readFile(path.join(agyPath, "SKILL.md"), "utf8"), /edited locally/);
+
+  // Clean up test copy.
+  await writeSkill(agyPath, "v2");
+  await applyScope(global);
+  assert.equal(existsSync(agyPath), false);
+});
+
+test("only ~/.gemini/config/skills uses copy mode by default; project defaults stay link-only", async () => {
+  const { TARGETS, deployModeOf } = await import("../shared/targets.ts");
+  assert.deepEqual(
+    TARGETS.filter((target) => deployModeOf(target) === "copy").map((target) => target.id),
+    ["g-antigravity"],
+  );
+  const project = path.join(scratch, "projects", "agy-repo");
+  await mkdir(project, { recursive: true });
+  const initial = await loadMatrix({ kind: "project", root: project });
+  assert.deepEqual(initial.defaults, ["p-claude", "p-agents", "p-gemini"]);
+});
+
+test("adopting into a copy target creates a ledger-tracked copy instead of a junction", async () => {
+  const { lstat } = await import("node:fs/promises");
+  const hand = path.join(home, ".gemini", "config", "skills", "agy-adopted");
+  await writeSkill(hand, "hand installed for agy");
+  const [res] = await collect(global, [{ targetId: "g-antigravity", name: "agy-adopted" }], "adopt");
+  assert.equal(res.status, "adopted", res.message);
+  assert.equal((await lstat(hand)).isSymbolicLink(), false);
+  const cell = (await loadMatrix(global)).rows.find((row) => row.skill === "agy-adopted")!.cells.find((c) => c.targetId === "g-antigravity")!;
+  assert.equal(cell.state, "deployed");
+  assert.equal(cell.entry.kind, "copy-bucket");
+});
+
+test("switching a target's deploy mode converts existing deployments link ↔ copy and persists per scope", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { lstat } = await import("node:fs/promises");
+  const { setTargetMode } = await import("../server/service.ts");
+  const { readLedger } = await import("../server/ledger.ts");
+  const run = promisify(execFile);
+
+  const project = path.join(scratch, "projects", "mode-switch-repo");
+  await mkdir(project, { recursive: true });
+  await run("git", ["init", "-q"], { cwd: project });
+  const projectScope = { kind: "project" as const, root: project };
+  await writeSkill(path.join(bucket, "skills", "switchable"), "can be linked or copied");
+
+  // Deploy as link first (default for p-agents).
+  await toggleDeploy(projectScope, "switchable", "p-agents", true);
+  let results = await applyScope(projectScope);
+  assert.ok(results.every((r) => r.ok), JSON.stringify(results));
+  const deployedPath = path.join(project, ".agents", "skills", "switchable");
+  assert.equal((await lstat(deployedPath)).isSymbolicLink(), true);
+
+  // Switch p-agents in this project to copy mode → existing link becomes outdated and migrates to copy.
+  await setTargetMode(projectScope, "p-agents", "copy");
+  let matrix = await loadMatrix(projectScope);
+  const agentsTarget = matrix.targets.find((t) => t.id === "p-agents")!;
+  assert.equal(agentsTarget.mode, "copy");
+  assert.equal(agentsTarget.defaultMode, "link");
+  assert.equal(matrix.rows.find((r) => r.skill === "switchable")!.cells.find((c) => c.targetId === "p-agents")!.state, "outdated");
+
+  results = await applyScope(projectScope);
+  assert.deepEqual(results.map((r) => r.action.kind), ["remove-link", "create-copy"]);
+  assert.equal((await lstat(deployedPath)).isSymbolicLink(), false);
+  const exclude = await readFile(path.join(project, ".git", "info", "exclude"), "utf8");
+  assert.match(exclude, /\/\.agents\/skills\/switchable/);
+
+  // Switch back to link mode (the catalog default) → migrates back to link and cleans up ledger.
+  await setTargetMode(projectScope, "p-agents", "link");
+  matrix = await loadMatrix(projectScope);
+  assert.equal(matrix.targets.find((t) => t.id === "p-agents")!.mode, "link");
+  assert.equal(matrix.rows.find((r) => r.skill === "switchable")!.cells.find((c) => c.targetId === "p-agents")!.state, "outdated");
+
+  results = await applyScope(projectScope);
+  assert.deepEqual(results.map((r) => r.action.kind), ["remove-copy", "create-link"]);
+  assert.equal((await lstat(deployedPath)).isSymbolicLink(), true);
+  assert.ok(!Object.values((await readLedger()).entries).some((entry) => entry.skill === "switchable"));
+
+  // Wrong-scope target is rejected.
+  await assert.rejects(setTargetMode(projectScope, "g-claude", "copy"), /Unknown target/);
 });

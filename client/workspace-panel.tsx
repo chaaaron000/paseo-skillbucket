@@ -4,11 +4,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { bucketInfo } from "../shared/rpc.ts";
-import { makeStyles } from "./ui.tsx";
+import { OverlayRoot } from "./overlay.tsx";
+import { Button, LoadingBlock, errorText, makeStyles } from "./ui.tsx";
 import { BucketWorkspace } from "./workspace.tsx";
 
-/** The bucket and this workspace's own folder (its worktree, when it has one), side by side. */
-export function SkillsPanel({ theme, layout, workspaceId }: PluginWorkspacePanelProps) {
+/**
+ * The bucket and this workspace's own folder (its worktree, when it has one), side by side.
+ * Panels get no navigation from the host, so the entry passes `openBucket` in.
+ */
+export function SkillsPanel({ theme, layout, workspaceId, openBucket }: PluginWorkspacePanelProps & { openBucket(): void }) {
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
   const directory = useWorkspace(workspaceId, (workspace) => workspace.directory);
   const name = useWorkspace(workspaceId, (workspace) => workspace.projectDisplayName);
@@ -18,22 +22,37 @@ export function SkillsPanel({ theme, layout, workspaceId }: PluginWorkspacePanel
 
   const body = (
     <>
-      <View style={{ gap: 2 }}>
-        <Text style={styles.title}>Skills · {name}</Text>
-        <Text style={styles.muted}>왼쪽 버킷에서 오른쪽으로 끌어다 놓으면 이 프로젝트에 배포됩니다. 설치·그룹·백업은 사이드바의 Skill Bucket에서 합니다.</Text>
+      <View style={[styles.row, { justifyContent: "space-between" as const }]}>
+        <View style={{ flexShrink: 1, minWidth: 0 }}>
+          <Text style={styles.heading} numberOfLines={1}>
+            Skills · {name}
+          </Text>
+          <Text style={styles.muted}>{layout.compact ? "위" : "왼쪽"} 버킷에서 배포 쪽으로 끌어다 놓으면 이 프로젝트에 배포됩니다.</Text>
+        </View>
+        <Button styles={styles} size="sm" variant="ghost" icon="PackageOpen" label="Skill Bucket 열기" onPress={openBucket} />
       </View>
+      {info.isLoading ? <LoadingBlock /> : null}
+      {info.error ? <Text style={styles.danger}>{errorText(info.error)}</Text> : null}
       {info.data && !info.data.exists ? (
-        <Text style={styles.text}>버킷이 아직 없습니다. 사이드바의 Skill Bucket에서 만드세요.</Text>
-      ) : scope ? (
-        <BucketWorkspace styles={styles} compact={layout.compact} lockedScope={scope} />
+        <View style={styles.card}>
+          <Text style={styles.text}>버킷이 아직 없습니다. Skill Bucket 화면에서 만들거나 백업에서 복원하세요.</Text>
+          <View style={styles.row}>
+            <Button styles={styles} variant="primary" icon="PackagePlus" label="Skill Bucket에서 만들기" onPress={openBucket} />
+          </View>
+        </View>
       ) : null}
+      {info.data?.exists && scope ? <BucketWorkspace styles={styles} compact={layout.compact} lockedScope={scope} /> : null}
     </>
   );
-  return layout.compact ? (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
-      {body}
-    </ScrollView>
-  ) : (
-    <View style={[styles.screen, styles.body]}>{body}</View>
+  return (
+    <OverlayRoot styles={styles} style={styles.screen}>
+      {layout.compact ? (
+        <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
+          {body}
+        </ScrollView>
+      ) : (
+        <View style={[styles.screen, styles.body]}>{body}</View>
+      )}
+    </OverlayRoot>
   );
 }

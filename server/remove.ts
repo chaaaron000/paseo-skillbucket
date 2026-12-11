@@ -8,6 +8,7 @@ import { lstat, mkdir, readdir, rename } from "node:fs/promises";
 import path from "node:path";
 import { targetsFor } from "../shared/targets.ts";
 import { allDeployFiles, forgetSkillMeta, readDeployFile, readGroups, writeDeployFile, writeGroups } from "./bucket.ts";
+import { getLedgerEntry, readLedger } from "./ledger.ts";
 import { inspectEntry } from "./links.ts";
 import { bucketSkillDir, bucketSkillsDir, isValidSkillId, localDir, resolveUnder } from "./paths.ts";
 import { resolveScope, type LabeledScope } from "./service.ts";
@@ -20,9 +21,10 @@ export interface RemoveResult {
   message?: string;
 }
 
-/** Every bucket link in the given scopes, by skill name. */
-async function bucketLinks(scopes: LabeledScope[]): Promise<Map<string, string[]>> {
+/** Every bucket link or owned copy in the given scopes, by skill name. */
+async function bucketUsages(scopes: LabeledScope[]): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
+  const ledger = await readLedger();
   for (const { scope, label } of scopes) {
     let base: string;
     try {
@@ -33,9 +35,18 @@ async function bucketLinks(scopes: LabeledScope[]): Promise<Map<string, string[]
     for (const def of targetsFor(scope.kind, ["default", "advanced", "scan"])) {
       const dir = resolveUnder(base, def.path);
       if (!existsSync(dir)) continue;
-      for (const name of await readdir(dir)) {
-        const entry = await inspectEntry(path.join(dir, name), bucketSkillsDir());
-        if (entry.kind === "link-bucket") out.set(name, [...(out.get(name) ?? []), `${label} · ${def.path}`]);
+      for (const dirent of await readdir(dir, { withFileTypes: true })) {
+        if (!dirent.isDirectory() && !dirent.isSymbolicLink()) continue;
+        const entryPath = path.join(dir, dirent.name);
+        let owned = false;
+        if (dirent.isSymbolicLink()) {
+          const entry = await inspectEntry(entryPath, bucketSkillsDir());
+          owned = entry.kind === "link-bucket";
+        } else {
+          const record = getLedgerEntry(ledger, entryPath);
+          owned = Boolean(record && record.skill === dirent.name);
+        }
+        if (owned) out.set(dirent.name, [...(out.get(dirent.name) ?? []), `${label} · ${def.path}`]);
       }
     }
   }
@@ -43,7 +54,7 @@ async function bucketLinks(scopes: LabeledScope[]): Promise<Map<string, string[]
 }
 
 export async function removeFromBucket(names: string[], scopes: LabeledScope[], dryRun = false): Promise<RemoveResult[]> {
-  const links = await bucketLinks(scopes);
+  const links = await bucketUsages(scopes);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const results: RemoveResult[] = [];
   const removed: string[] = [];

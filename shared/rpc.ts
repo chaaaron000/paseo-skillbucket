@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, type RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const scopeSchema = z.discriminatedUnion("kind", [
@@ -8,15 +8,26 @@ export const scopeSchema = z.discriminatedUnion("kind", [
 export type Scope = z.infer<typeof scopeSchema>;
 
 /** What is on disk at `<target>/<name>`. */
-export const ENTRY_KINDS = ["none", "link-bucket", "link-foreign", "link-broken", "dir"] as const;
+export const ENTRY_KINDS = [
+  "none",
+  "link-bucket",
+  "link-foreign",
+  "link-broken",
+  "copy-bucket",
+  "copy-stale",
+  "copy-drifted",
+  "dir",
+] as const;
 export type EntryKind = (typeof ENTRY_KINDS)[number];
 
 /**
- * deployed: wanted and linked to the bucket. off: not wanted, nothing there.
- * missing: wanted, nothing there. broken: a link whose target is gone.
- * leftover: a bucket link that is no longer wanted. foreign: something the bucket does not own.
+ * deployed: wanted and matches the bucket (via link or up-to-date owned copy). off: not wanted, nothing there.
+ * missing: wanted, nothing there. outdated: bucket updated or target switched mode (safe to update/replace).
+ * drifted: an owned copy was edited on disk (protected from automatic overwrite/removal).
+ * broken: a link whose target is gone. leftover: a bucket link or clean owned copy that is no longer wanted.
+ * foreign: something the bucket does not own.
  */
-export const CELL_STATES = ["deployed", "off", "missing", "broken", "leftover", "foreign"] as const;
+export const CELL_STATES = ["deployed", "off", "missing", "outdated", "drifted", "broken", "leftover", "foreign"] as const;
 export type CellState = (typeof CELL_STATES)[number];
 
 const entrySchema = z.object({
@@ -56,6 +67,8 @@ const targetViewSchema = z.object({
   absPath: z.string(),
   harnesses: z.array(z.string()),
   exists: z.boolean(),
+  mode: z.enum(["link", "copy"]),
+  defaultMode: z.enum(["link", "copy"]).optional(),
 });
 export type TargetView = z.infer<typeof targetViewSchema>;
 
@@ -116,12 +129,20 @@ const matrixSchema = z.object({
   groups: z.array(groupViewSchema),
   inbox: z.array(inboxItemSchema),
   external: z.array(externalSchema),
+  /**
+   * Disk actions waiting for "apply" over every deployable target of the scope, also the advanced
+   * ones this view may not show.
+   */
+  pendingCount: z.number(),
+  /** Wanted deployments that cannot be applied because something is in the way. */
+  conflictCount: z.number(),
   scannedAt: z.string(),
 });
 export type MatrixData = z.infer<typeof matrixSchema>;
+export type ExternalItem = z.infer<typeof externalSchema>;
 
 const actionSchema = z.object({
-  kind: z.enum(["create-link", "remove-link"]),
+  kind: z.enum(["create-link", "remove-link", "create-copy", "update-copy", "remove-copy"]),
   skill: z.string(),
   targetId: z.string(),
   path: z.string(),
@@ -132,7 +153,7 @@ const conflictSchema = z.object({
   skill: z.string(),
   targetId: z.string(),
   path: z.string(),
-  reason: z.enum(["occupied", "not-in-bucket", "broken-foreign"]),
+  reason: z.enum(["occupied", "not-in-bucket", "broken-foreign", "drifted"]),
 });
 export type ConflictData = z.infer<typeof conflictSchema>;
 
@@ -249,13 +270,16 @@ export const deployPlan = defineRpc({
   output: z.object({ actions: z.array(actionSchema), conflicts: z.array(conflictSchema) }),
 });
 
+const deployApplyResultSchema = z.object({
+  results: z.array(z.object({ action: actionSchema, ok: z.boolean(), error: z.string().optional() })),
+  matrix: matrixSchema,
+});
+export type DeployApplyResult = z.infer<typeof deployApplyResultSchema>;
+
 export const deployApply = defineRpc({
   name: "skillbucket.deploy.apply",
   input: z.object({ scope: scopeSchema, advanced: z.boolean().optional() }),
-  output: z.object({
-    results: z.array(z.object({ action: actionSchema, ok: z.boolean(), error: z.string().optional() })),
-    matrix: matrixSchema,
-  }),
+  output: deployApplyResultSchema,
 });
 
 export const inboxCollect = defineRpc({
@@ -284,6 +308,8 @@ export const inboxCollect = defineRpc({
   }),
 });
 
+export type CollectResult = RpcOutput<typeof inboxCollect>["results"][number];
+
 export const groupsList = defineRpc({
   name: "skillbucket.groups.list",
   input: z.object({}),
@@ -303,6 +329,10 @@ export const groupsList = defineRpc({
     skills: z.array(z.object({ name: z.string(), description: z.string().optional(), repo: z.string().optional() })),
   }),
 });
+
+export type GroupsData = RpcOutput<typeof groupsList>;
+export type GroupEntry = GroupsData["groups"][number];
+export type SkillEntry = GroupsData["skills"][number];
 
 export const groupSave = defineRpc({
   name: "skillbucket.groups.save",
@@ -350,10 +380,51 @@ const commitResultSchema = z.object({
   message: z.string().optional(),
 });
 
-export const importStage = defineRpc({
-  name: "skillbucket.import.stage",
+/**
+ * Slow work (downloading a repository can take minutes) runs as a job: a start RPC answers with a
+ * job id at once and the client polls, so no single RPC outlasts Paseo's RPC timeout.
+ */
+const jobStartedSchema = z.object({ jobId: z.string() });
+
+function jobStateSchema<Result extends z.ZodType>(result: Result) {
+  return z.discriminatedUnion("state", [
+    z.object({ state: z.literal("running"), progress: z.object({ done: z.number(), total: z.number() }).optional() }),
+    z.object({ state: z.literal("done"), result }),
+    z.object({ state: z.literal("failed"), message: z.string() }),
+  ]);
+}
+
+/** Starts applying planned link/copy actions as a job so large copy batches never hit RPC timeout. */
+export const deployApplyStart = defineRpc({
+  name: "skillbucket.deploy.apply-start",
+  input: z.object({ scope: scopeSchema, advanced: z.boolean().optional() }),
+  output: jobStartedSchema,
+});
+
+export const deployApplyPoll = defineRpc({
+  name: "skillbucket.deploy.apply-poll",
+  input: z.object({ jobId: z.string() }),
+  output: jobStateSchema(deployApplyResultSchema),
+});
+
+/** Stops a job and deletes what it downloaded. */
+export const jobCancel = defineRpc({
+  name: "skillbucket.job.cancel",
+  input: z.object({ jobId: z.string() }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+/** Starts fetching a source into a staging folder. */
+export const importStart = defineRpc({
+  name: "skillbucket.import.start",
   input: z.object({ kind: z.enum(["remote", "local"]), source: z.string().min(1) }),
-  output: stagedSchema,
+  output: jobStartedSchema,
+});
+
+export const importPoll = defineRpc({
+  name: "skillbucket.import.poll",
+  input: z.object({ jobId: z.string() }),
+  output: jobStateSchema(stagedSchema),
 });
 
 export const importCommit = defineRpc({
@@ -375,13 +446,23 @@ export const importDiscard = defineRpc({
   output: z.object({ ok: z.literal(true) }),
 });
 
-export const updatesCheck = defineRpc({
-  name: "skillbucket.updates.check",
+const updateCheckSchema = z.object({
+  updates: z.array(z.object({ name: z.string(), source: z.string(), stageId: z.string(), locallyModified: z.boolean() })),
+  errors: z.array(z.object({ source: z.string(), message: z.string() })),
+});
+export type UpdateCheckData = z.infer<typeof updateCheckSchema>;
+
+/** Starts fetching every recorded source to compare it with the bucket; progress counts sources. */
+export const updatesStart = defineRpc({
+  name: "skillbucket.updates.start",
   input: z.object({}),
-  output: z.object({
-    updates: z.array(z.object({ name: z.string(), source: z.string(), stageId: z.string(), locallyModified: z.boolean() })),
-    errors: z.array(z.object({ source: z.string(), message: z.string() })),
-  }),
+  output: jobStartedSchema,
+});
+
+export const updatesPoll = defineRpc({
+  name: "skillbucket.updates.poll",
+  input: z.object({ jobId: z.string() }),
+  output: jobStateSchema(updateCheckSchema),
 });
 
 export const updatesApply = defineRpc({
@@ -435,38 +516,55 @@ export const deploySetDefaults = defineRpc({
   output: z.object({ ok: z.literal(true) }),
 });
 
+/** Overrides how one target folder in this scope deploys skills: link (junction/symlink) or copy. */
+export const deploySetTargetMode = defineRpc({
+  name: "skillbucket.deploy.set-target-mode",
+  input: z.object({ scope: scopeSchema, targetId: z.string(), mode: z.enum(["link", "copy"]) }),
+  output: z.object({ ok: z.literal(true) }),
+});
+
+const discoverSchema = z.object({
+  linked: z.array(z.object({ name: z.string(), source: z.string() })),
+  suggestions: z.array(
+    z.object({
+      name: z.string(),
+      source: z.string(),
+      stageId: z.string(),
+      /** Share of SKILL.md lines in common with the source's version (0..1). */
+      similarity: z.number(),
+      /** Set when the source has the skill under another name. */
+      upstreamName: z.string().optional(),
+      /** Similar content, or a repository already confirmed for several other skills. */
+      confident: z.boolean(),
+      /** The fork the skill was found in, when `source` is the repository it was forked from. */
+      foundIn: z.string().optional(),
+    }),
+  ),
+  notFound: z.array(z.string()),
+  repositoriesChecked: z.number(),
+  errors: z.array(z.object({ source: z.string(), message: z.string() })),
+});
+export type DiscoverData = z.infer<typeof discoverSchema>;
+
 /**
- * Finds sources for bucket skills that have none, through the skills.sh directory: sends the
- * skill names there, fetches candidate repositories and links skills whose content matches.
+ * Starts finding sources for bucket skills that have none, through the skills.sh directory: sends
+ * the skill names there, fetches candidate repositories and links skills whose content matches.
+ * A job, because searches wait out a rate limit and downloads are slow; progress counts skills.
  */
-export const sourcesDiscover = defineRpc({
-  name: "skillbucket.sources.discover",
+export const discoverStart = defineRpc({
+  name: "skillbucket.sources.discover-start",
   input: z.object({
     names: z.array(z.string()).optional(),
     /** Check only these repositories (owner/repo or URL), without searching. */
     sources: z.array(z.string()).optional(),
   }),
-  output: z.object({
-    linked: z.array(z.object({ name: z.string(), source: z.string() })),
-    suggestions: z.array(
-      z.object({
-        name: z.string(),
-        source: z.string(),
-        stageId: z.string(),
-        /** Share of SKILL.md lines in common with the source's version (0..1). */
-        similarity: z.number(),
-        /** Set when the source has the skill under another name. */
-        upstreamName: z.string().optional(),
-        /** Similar content, or a repository already confirmed for several other skills. */
-        confident: z.boolean(),
-        /** The fork the skill was found in, when `source` is the repository it was forked from. */
-        foundIn: z.string().optional(),
-      }),
-    ),
-    notFound: z.array(z.string()),
-    repositoriesChecked: z.number(),
-    errors: z.array(z.object({ source: z.string(), message: z.string() })),
-  }),
+  output: jobStartedSchema,
+});
+
+export const discoverPoll = defineRpc({
+  name: "skillbucket.sources.discover-poll",
+  input: z.object({ jobId: z.string() }),
+  output: jobStateSchema(discoverSchema),
 });
 
 export const sourcesLink = defineRpc({

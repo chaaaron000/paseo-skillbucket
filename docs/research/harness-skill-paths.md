@@ -13,21 +13,22 @@
 | 경로 | Claude | Codex | OpenCode | Copilot CLI | omp | Pi | Antigravity | Gemini CLI |
 |---|---|---|---|---|---|---|---|---|
 | `~/.claude/skills` | ✅ | ❌ | ✅ | ❌ (v1.0.36에서 제거) | ⚙️ | ❌ | ❌ | ❌ |
-| `~/.agents/skills` | ❌ (UNVERIFIED) | ✅ 공식 | ✅ | ✅ (`COPILOT_HOME` 설정 시 ❌) | ✅ | ✅ | ❌ | ✅ |
+| `~/.agents/skills` | ❌ (UNVERIFIED) | ✅ 공식 | ✅ | ✅ (`COPILOT_HOME` 설정 시 ❌) | ✅ | ✅ | ✅ (1.5.16+, 일반 폴더만) | ✅ |
 | `~/.codex/skills` | | ⚠️ | | | ⚙️ | | | |
 | `~/.config/opencode/skills` | | | ✅ | | ⚙️ | | | |
 | `~/.copilot/skills` | | | | ✅ | | | | |
 | `~/.omp/agent/skills` | | | | | ✅ | | | |
 | `~/.pi/agent/skills` | | | | | ❌ | ✅ | | |
-| `~/.gemini/skills` | | | | | ❌ | | ✅ (CLI만) | ✅ |
-| `~/.gemini/config/skills` | | | | | | | ✅ (전 surface) | |
+| `~/.gemini/skills` | | | | | ❌ | | ❌ (agy 1.5.29 미인식) | ✅ |
+| `~/.gemini/config/skills` | | | | | | | ✅ (전 surface, 일반 폴더만) | |
 
 ### 프로젝트
 
 | 경로 | Claude | Codex | OpenCode | Copilot CLI | omp | Pi | Antigravity | Gemini CLI |
 |---|---|---|---|---|---|---|---|---|
 | `.claude/skills` | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ |
-| `.agents/skills` | ❌ (UNVERIFIED) | ✅ | ✅ | ✅ | ✅ | ✅ (trusted) | ✅ | ✅ (trusted, cwd만) |
+| `.agents/skills` | ❌ (UNVERIFIED) | ✅ | ✅ | ✅ | ✅ | ✅ (trusted) | ✅ (일반 폴더만) | ✅ (trusted, cwd만) |
+| `.agent/skills` | | | | | | | ✅ (공식 호환 경로) | |
 | `.opencode/skills` | | | ✅ | | | | | |
 | `.github/skills` | | | | ✅ | ✅ (cwd만) | | | |
 | `.omp/skills` | | | | | ✅ | | | |
@@ -47,7 +48,7 @@ VS Code Copilot Local harness(2027-02 제거 예정)는 `.github/.claude/.agents
 | Copilot CLI | cwd→git root | — | 먼저 찾은 것이 이김(project > personal) | 따라감 (최근 버그 수정 다수), junction UNVERIFIED | `/skills reload` |
 | omp | cwd→repo root | 유저 경로 1단계 | 소스 우선순위로 결정, 동일 내용이면 조용히 제거 | 따라감, realpath 중복 제거. junction 로컬 확인 | 미지의 스킬 요청 시 재스캔, `/reload-plugins` |
 | Pi | `.agents`는 cwd→git root | 재귀 | 먼저 찾은 것 + 경고 | 따라감, realpath 중복 제거 | `/reload` |
-| Antigravity | `.agents`는 cwd→repo root | `skills.json` 선언 폴더는 1단계 | workspace > 선언 > 유저 > 내장 | 글로벌 UNVERIFIED | `/skills reload` |
+| Antigravity | `.agents`/`.agent`는 cwd→repo root | `skills.json` 선언 폴더는 1단계 | workspace > 선언 > 유저 > 내장 | **❌ Windows Junction 무시 + 외부 realpath `read_file` 차단 (agy 1.5.29 실측)** | `/skills reload` |
 | Gemini CLI | 없음(cwd만) | **1단계만** | 나중 소스가 이김 + 경고 | 아마 따라감 (UNVERIFIED) | `/skills reload` |
 
 ## 3. 설계 시사점

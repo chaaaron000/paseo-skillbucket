@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { listBucketSkills, readSkillMeta, recordSkillMeta } from "./bucket.ts";
 import { computedHash } from "./hash.ts";
@@ -30,23 +31,32 @@ const MAX_WAITS = 3;
 
 class SearchLimited extends Error {}
 
+function stopIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("Cancelled.");
+}
+
 /** Exact-name hits for one skill, most installed first. Waits out the rate limit a few times. */
-async function search(name: string, waits: { left: number }): Promise<Hit[]> {
+async function search(name: string, waits: { left: number }, signal?: AbortSignal): Promise<Hit[]> {
   for (;;) {
+    stopIfCancelled(signal);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
+    const abort = () => controller.abort();
+    const timer = setTimeout(abort, 10_000);
+    signal?.addEventListener("abort", abort, { once: true });
     let response: Response;
     try {
       response = await fetch(`${SEARCH_URL}/api/search?${new URLSearchParams({ q: name })}`, { signal: controller.signal });
     } catch {
+      stopIfCancelled(signal);
       return [];
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
     }
     if (response.status === 429) {
       if (waits.left-- <= 0) throw new SearchLimited("skills.sh search limit reached; try again in a minute.");
       const seconds = Math.min(Number(response.headers.get("retry-after")) || 60, 90);
-      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      await sleep(seconds * 1000, undefined, { signal }).catch(() => stopIfCancelled(signal));
       continue;
     }
     if (!response.ok) return [];
@@ -131,15 +141,45 @@ export interface DiscoverResult {
   errors: { source: string; message: string }[];
 }
 
+/** Deletes the downloads a finished search kept for its suggestions. */
+export async function discardDiscoverStages(result: DiscoverResult): Promise<void> {
+  for (const stageId of new Set(result.suggestions.map((value) => value.stageId))) await discardStage(stageId);
+}
+
+export interface DiscoverOptions {
+  signal?: AbortSignal;
+  /** Counts skills settled (linked, suggested or given up on) out of those looked for. */
+  progress?(progress: { done: number; total: number }): void;
+}
+
 /**
  * One search per unresolved skill, but every fetched repository is checked against all skills
  * still unresolved, so a collection like Unity's settles most of its skills with one search.
- */
-/**
+ *
  * With `sources`, only those repositories are fetched and checked, without searching: for skills
  * the directory does not know, such as private or unlisted repositories.
+ *
+ * Cancelling or failing deletes every download kept so far; links already recorded stay.
  */
-export async function discoverSources(names?: string[], sources?: string[]): Promise<DiscoverResult> {
+export async function discoverSources(names?: string[], sources?: string[], options: DiscoverOptions = {}): Promise<DiscoverResult> {
+  /** Every download not deleted yet, also one whose suggestion a better repository took over. */
+  const kept = new Set<string>();
+  let needed = new Set<string>();
+  try {
+    const result = await runDiscovery(names, sources, options, kept);
+    needed = new Set(result.suggestions.map((value) => value.stageId));
+    return result;
+  } finally {
+    for (const stageId of kept) if (!needed.has(stageId)) await discardStage(stageId).catch(() => undefined);
+  }
+}
+
+async function runDiscovery(
+  names: string[] | undefined,
+  sources: string[] | undefined,
+  { signal, progress }: DiscoverOptions,
+  kept: Set<string>,
+): Promise<DiscoverResult> {
   const meta = await readSkillMeta();
   const pending = new Set((names ?? (await listBucketSkills())).filter((name) => !meta[name]?.repo && existsSync(bucketSkillDir(name))));
   const result: DiscoverResult = { linked: [], suggestions: [], notFound: [], repositoriesChecked: 0, errors: [] };
@@ -156,18 +196,24 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
   const rank = new Map<string, number>();
   const rankOf = (source: string) => rank.get(source.toLowerCase()) ?? 0;
   const unresolved = () => [...pending].filter((name) => !suggested.has(name));
+  const total = pending.size;
+  const report = () => progress?.({ done: total - unresolved().length, total });
+  report();
 
   /** Fetches a repository and settles every pending skill it holds. */
   const check = async (source: string) => {
+    stopIfCancelled(signal);
     checked.add(source.toLowerCase());
     result.repositoriesChecked++;
     let staged;
     try {
-      staged = await stageRemote(source);
+      staged = await stageRemote(source, signal);
     } catch (error) {
+      stopIfCancelled(signal);
       result.errors.push({ source, message: (error as Error).message });
       return;
     }
+    kept.add(staged.stageId);
     const exact: string[] = [];
     let keep = false;
     const stagedDir = stagedSkillsDir(staged.stageId);
@@ -217,7 +263,11 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
         result.linked.push({ name: entry.name, source });
       }
     }
-    if (!keep) await discardStage(staged.stageId);
+    if (!keep) {
+      await discardStage(staged.stageId);
+      kept.delete(staged.stageId);
+    }
+    report();
   };
 
   if (sources?.length) {
@@ -230,7 +280,7 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
 
   try {
     for (let name = sources?.length ? undefined : unresolved()[0]; name !== undefined; name = unresolved()[0]) {
-      const hits = await search(name, waits);
+      const hits = await search(name, waits, signal);
       for (const hit of hits) rank.set(hit.source.toLowerCase(), Math.max(rankOf(hit.source), hit.installs));
       for (const hit of hits) {
         if (!pending.has(name) || suggested.has(name)) break;
@@ -242,6 +292,7 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
         pending.delete(name);
         result.notFound.push(name);
       }
+      report();
     }
   } catch (error) {
     if (!(error instanceof SearchLimited)) throw error;
@@ -264,6 +315,7 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
   const parents = new Map<string, string | undefined>();
   for (const value of suggested.values()) {
     const key = value.source.toLowerCase();
+    stopIfCancelled(signal);
     if (!parents.has(key)) parents.set(key, await forkParent(value.source));
     const parent = parents.get(key);
     if (parent && confirmed.has(parent.toLowerCase())) {
@@ -281,9 +333,6 @@ export async function discoverSources(names?: string[], sources?: string[]): Pro
     const confident = value.similarity >= LIKELY_SAME || (!value.upstreamName && (affinity.get(value.source) ?? 0) >= 3);
     result.suggestions.push({ name, ...value, confident });
   }
-  // Stages kept only for suggestions that a later exact match settled.
-  const needed = new Set(result.suggestions.map((value) => value.stageId));
-  for (const { stageId } of suggested.values()) if (!needed.has(stageId)) await discardStage(stageId).catch(() => undefined);
   result.notFound.sort();
   return result;
 }

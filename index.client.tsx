@@ -1,9 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSidebarItemProps, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Component, useEffect, useRef, useState, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { bucketAttention } from "./shared/rpc.ts";
 import { BucketScreen } from "./client/bucket-screen.tsx";
 import { SkillsPanel } from "./client/workspace-panel.tsx";
@@ -42,12 +42,21 @@ function AttentionBadge({ theme, refreshKey }: { theme: PluginTheme; refreshKey?
     };
   }, [refreshKey]);
   const { inbox, pending } = counts;
-  const badge = [inbox ? `📥${inbox}` : "", pending ? `➕${pending}` : ""].filter(Boolean).join(" ");
-  if (!badge) return null;
+  if (!inbox && !pending) return null;
   return (
-    <Text accessibilityLabel={`수신함 ${inbox}개, 적용 대기 ${pending}개`} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-      {badge}
-    </Text>
+    <View accessible accessibilityLabel={`감지된 새 스킬 ${inbox}개, 적용 대기 ${pending}개`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {inbox ? <BadgeCount icon="Inbox" count={inbox} color={theme.colors.foregroundMuted} /> : null}
+      {pending ? <BadgeCount icon="CircleAlert" count={pending} color={theme.colors.accent} /> : null}
+    </View>
+  );
+}
+
+function BadgeCount({ icon, count, color }: { icon: string; count: number; color: string }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+      <Icon name={icon} size={12} color={color} />
+      <Text style={{ color, fontSize: 11 }}>{count}</Text>
+    </View>
   );
 }
 
@@ -69,10 +78,13 @@ function BucketItem({ currentScreen, openScreen, theme }: PluginSidebarItemProps
 const KEYWORDS = ["skill", "skills", "bucket", "deploy", "스킬", "버킷", "배포"];
 
 export default function contribute(client: PluginClientContext) {
+  // Panels get no `openScreen` of their own; made once, so the panel is not remounted per render.
+  const openBucket = () => client.openScreen({ screenId: "bucket" });
+  const ProjectSkills = (props: PluginWorkspacePanelProps) => <SkillsPanel {...props} openBucket={openBucket} />;
   const removers = [
     client.addScreen({ id: "bucket", title: "Skill Bucket", Component: BucketScreen }),
     client.addSidebarHeaderItem({ id: "bucket", title: "Skill Bucket", Component: BucketItem }),
-    client.addWorkspacePanel({ id: "skills", title: "Skills", icon: "PackageOpen", Component: SkillsPanel }),
+    client.addWorkspacePanel({ id: "skills", title: "Skills", icon: "PackageOpen", Component: ProjectSkills }),
     client.addCommandCenterItem({
       id: "open-bucket",
       title: "Skill Bucket 열기",

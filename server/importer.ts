@@ -11,6 +11,7 @@ import path from "node:path";
 import { listBucketSkills, readGroups, readSkillMeta, recordSkillMeta, type SkillMeta } from "./bucket.ts";
 import { saveGroup } from "./groups.ts";
 import { parseSource, subgroupOf } from "./sources.ts";
+import { frontmatterDescription } from "./frontmatter.ts";
 import { computedHash } from "./hash.ts";
 import { bucketSkillDir, isValidSkillId, localDir } from "./paths.ts";
 
@@ -101,8 +102,12 @@ export function suggestedGroupName(source: string): string | undefined {
   return repo?.replace(/@.*$/, "") || undefined;
 }
 
-function runCli(args: string[], cwd: string, timeoutMs = 5 * 60 * 1000): Promise<string> {
+/** Large repositories take minutes; the user can cancel from the install bar meanwhile. */
+const CLI_TIMEOUT_MS = 10 * 60 * 1000;
+
+function runCli(args: string[], cwd: string, signal?: AbortSignal, timeoutMs = CLI_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error("Cancelled."));
     const windows = process.platform === "win32";
     // npx is a .cmd on Windows, which Node only runs through a shell; arguments are validated.
     const child = spawn(windows ? "npx.cmd" : "npx", windows ? args.map((arg) => `"${arg}"`) : args, {
@@ -113,18 +118,32 @@ function runCli(args: string[], cwd: string, timeoutMs = 5 * 60 * 1000): Promise
       env: { ...process.env, DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", GIT_TERMINAL_PROMPT: "0", CI: "1" },
     });
     let out = "";
+    let settled = false;
+    const stop = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      killTree(child.pid, () => child.kill());
+      reject(new Error(message));
+    };
+    const onAbort = () => stop("Cancelled.");
     child.stdout.on("data", (chunk) => (out += chunk));
     child.stderr.on("data", (chunk) => (out += chunk));
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error("The skills CLI took too long and was stopped."));
-    }, timeoutMs);
+    const timer = setTimeout(() => stop("The skills CLI took too long and was stopped."), timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       reject(new Error(`Could not run npx (Node.js 22.20+ is needed): ${error.message}`));
     });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       // The CLI draws boxes and colors; keep the last lines readable for error reports.
       const plain = out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
       if (code === 0) resolve(plain);
@@ -133,13 +152,23 @@ function runCli(args: string[], cwd: string, timeoutMs = 5 * 60 * 1000): Promise
   });
 }
 
+/**
+ * On Windows the child is cmd.exe; killing it alone leaves npx and git running, so the whole
+ * process tree goes.
+ */
+function killTree(pid: number | undefined, fallback: () => void): void {
+  if (process.platform !== "win32" || !pid) return fallback();
+  const killer = spawn("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+  killer.on("error", fallback);
+}
+
 /** Downloads every skill a remote source offers into a fresh staging folder. */
-export async function stageRemote(source: string): Promise<Staged> {
+export async function stageRemote(source: string, signal?: AbortSignal): Promise<Staged> {
   const trimmed = source.trim();
   if (!isRemoteSource(trimmed)) throw new Error(`Not a source the skills CLI accepts: ${source}`);
   const stageId = await newStage(trimmed);
   try {
-    await runCli(["-y", SKILLS_CLI, "add", trimmed, "--skill", "*", "-a", "codex", "--copy", "-y"], stageDir(stageId));
+    await runCli(["-y", SKILLS_CLI, "add", trimmed, "--skill", "*", "-a", "codex", "--copy", "-y"], stageDir(stageId), signal);
     return await describeStage(stageId, trimmed, suggestedGroupName(trimmed));
   } catch (error) {
     await discardStage(stageId);
@@ -195,7 +224,7 @@ async function describeStage(stageId: string, source: string, groupName?: string
     }
     skills.push({
       name: entry.name,
-      description: await readFrontmatterDescription(path.join(skillDir, "SKILL.md")),
+      description: frontmatterDescription(await readFile(path.join(skillDir, "SKILL.md"), "utf8").catch(() => "")),
       files: files.length,
       scripts: files.filter((file) => SCRIPT_EXTENSIONS.has(path.extname(file).toLowerCase())),
       hash,
@@ -236,13 +265,6 @@ async function listFiles(dir: string, prefix = ""): Promise<string[]> {
     else out.push(rel);
   }
   return out;
-}
-
-async function readFrontmatterDescription(file: string): Promise<string | undefined> {
-  const text = await readFile(file, "utf8").catch(() => "");
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-  const line = front?.split(/\r?\n/).find((value) => value.startsWith("description:"));
-  return line?.slice("description:".length).trim().replace(/^["']|["']$/g, "") || undefined;
 }
 
 export interface CommitResult {
@@ -364,11 +386,22 @@ export interface UpdateInfo {
   locallyModified: boolean;
 }
 
+export interface CheckOptions {
+  signal?: AbortSignal;
+  /** Called before each source is fetched and once at the end. */
+  progress?: (progress: { done: number; total: number }) => void;
+}
+
+export interface UpdateCheck {
+  updates: UpdateInfo[];
+  errors: { source: string; message: string }[];
+}
+
 /**
  * Fetches every remote source the bucket's skills came from and lists skills whose source content
  * changed. Each source is staged once; the stages stay until applied or discarded.
  */
-export async function checkUpdates(): Promise<{ updates: UpdateInfo[]; errors: { source: string; message: string }[] }> {
+export async function checkUpdates(options: CheckOptions = {}): Promise<UpdateCheck> {
   const meta = await readSkillMeta();
   const bySource = new Map<string, string[]>();
   for (const [name, entry] of Object.entries(meta)) {
@@ -377,25 +410,40 @@ export async function checkUpdates(): Promise<{ updates: UpdateInfo[]; errors: {
   }
   const updates: UpdateInfo[] = [];
   const errors: { source: string; message: string }[] = [];
-  for (const [source, names] of bySource) {
-    let staged: Staged;
-    try {
-      staged = await stageRemote(source);
-    } catch (error) {
-      errors.push({ source, message: (error as Error).message });
-      continue;
+  let done = 0;
+  try {
+    for (const [source, names] of bySource) {
+      if (options.signal?.aborted) throw new Error("Cancelled.");
+      options.progress?.({ done: done++, total: bySource.size });
+      let staged: Staged;
+      try {
+        staged = await stageRemote(source, options.signal);
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        errors.push({ source, message: (error as Error).message });
+        continue;
+      }
+      let used = false;
+      for (const name of names) {
+        // A skill renamed upstream is linked for grouping only; updating it means installing the new name.
+        if (meta[name].upstreamName) continue;
+        const fresh = staged.skills.find((skill) => skill.name === name);
+        if (!fresh || fresh.hash === meta[name].hash) continue;
+        const current = await computedHash(bucketSkillDir(name));
+        updates.push({ name, source, stageId: staged.stageId, locallyModified: current !== meta[name].hash });
+        used = true;
+      }
+      if (!used) await discardStage(staged.stageId);
     }
-    let used = false;
-    for (const name of names) {
-      // A skill renamed upstream is linked for grouping only; updating it means installing the new name.
-      if (meta[name].upstreamName) continue;
-      const fresh = staged.skills.find((skill) => skill.name === name);
-      if (!fresh || fresh.hash === meta[name].hash) continue;
-      const current = await computedHash(bucketSkillDir(name));
-      updates.push({ name, source, stageId: staged.stageId, locallyModified: current !== meta[name].hash });
-      used = true;
-    }
-    if (!used) await discardStage(staged.stageId);
+  } catch (error) {
+    await discardUpdateStages({ updates, errors });
+    throw error;
   }
+  options.progress?.({ done, total: bySource.size });
   return { updates, errors };
+}
+
+/** Deletes the downloads an update check kept for its updates. */
+export async function discardUpdateStages(check: UpdateCheck): Promise<void> {
+  for (const stageId of new Set(check.updates.map((update) => update.stageId))) await discardStage(stageId);
 }

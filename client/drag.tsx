@@ -3,21 +3,17 @@
  * A drag starts only on a mostly horizontal move, so vertical scrolling keeps working. Every
  * draggable row also has a button doing the same thing, for touch screens and keyboards.
  */
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PanResponder, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import type { MaybeText } from "../shared/types.ts";
+import { measure, type Rect } from "./overlay.tsx";
 import type { Styles } from "./ui.tsx";
 
 export interface DragPayload {
   kind: "skill" | "group";
   id: string;
   label: string;
-}
-
-interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
 }
 
 interface Zone {
@@ -35,14 +31,7 @@ interface DragApi {
 
 /** Stable for the root's lifetime, so registrations do not churn during a drag. */
 const DragContext = createContext<DragApi | null>(null);
-const HoverContext = createContext<string | null>(null);
-
-function measure(view: View | null): Promise<Rect | null> {
-  return new Promise((resolve) => {
-    if (!view) return resolve(null);
-    view.measureInWindow((x, y, width, height) => resolve({ x, y, width, height }));
-  });
-}
+const HoverContext = createContext<MaybeText>(null);
 
 const inside = (rect: Rect | null, x: number, y: number) =>
   Boolean(rect && x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height);
@@ -53,7 +42,7 @@ export function DragRoot({ styles, children, style }: { styles: Styles; children
   const rects = useRef(new Map<string, Rect | null>());
   const origin = useRef<Rect | null>(null);
   const [drag, setDrag] = useState<{ payload: DragPayload; x: number; y: number } | null>(null);
-  const [hovering, setHovering] = useState<string | null>(null);
+  const [hovering, setHovering] = useState<MaybeText>(null);
   const current = useRef<DragPayload | null>(null);
 
   const hitTest = (x: number, y: number) => [...rects.current].find(([, rect]) => inside(rect, x, y))?.[0] ?? null;
@@ -111,6 +100,9 @@ export function DragRoot({ styles, children, style }: { styles: Styles; children
               position: "absolute",
               left: drag.x - offset.x + 12,
               top: drag.y - offset.y + 8,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
               paddingHorizontal: 10,
               paddingVertical: 6,
               borderRadius: 8,
@@ -118,16 +110,25 @@ export function DragRoot({ styles, children, style }: { styles: Styles; children
               opacity: 0.9,
             }}
           >
-            <Text style={{ color: styles.colors.accentForeground, fontSize: 13 }}>
-              {drag.payload.kind === "group" ? "📦 " : ""}
-              {drag.payload.label}
-            </Text>
+            {drag.payload.kind === "group" ? <Icon name="Layers" size={14} color={styles.colors.accentForeground} /> : null}
+            <Text style={{ color: styles.colors.accentForeground, fontSize: 13 }}>{drag.payload.label}</Text>
           </View>
         ) : null}
       </View>
       </HoverContext.Provider>
     </DragContext.Provider>
   );
+}
+
+let lastDragEnd = 0;
+/** On the web, releasing a drag over the row it began on also counts as a click there. */
+const CLICK_AFTER_DRAG_MS = 150;
+
+/** A press handler for inside a draggable row: the release that ends a drag is not a press. */
+export function unlessDragged(press: () => void): () => void {
+  return () => {
+    if (Date.now() - lastDragEnd > CLICK_AFTER_DRAG_MS) press();
+  };
 }
 
 /** Pan handlers for a row that can be dragged. Inert outside a DragRoot or when disabled. */
@@ -143,8 +144,14 @@ export function useDraggable(payload: DragPayload, enabled = true) {
         Math.abs(gesture.dx) > 12 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.5,
       onPanResponderGrant: (_event, gesture) => api.start(latest.current, gesture.moveX, gesture.moveY),
       onPanResponderMove: (_event, gesture) => api.move(gesture.moveX, gesture.moveY),
-      onPanResponderRelease: (_event, gesture) => api.end(gesture.moveX, gesture.moveY),
-      onPanResponderTerminate: () => api.cancel(),
+      onPanResponderRelease: (_event, gesture) => {
+        lastDragEnd = Date.now();
+        api.end(gesture.moveX, gesture.moveY);
+      },
+      onPanResponderTerminate: () => {
+        lastDragEnd = Date.now();
+        api.cancel();
+      },
       onPanResponderTerminationRequest: () => false,
     });
     return responder.panHandlers;

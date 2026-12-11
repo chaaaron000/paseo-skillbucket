@@ -8,6 +8,9 @@ export type ScopeKind = "global" | "project";
 /** default: offered for deployment; advanced: hidden unless asked; scan: only scanned for existing skills. */
 export type TargetTier = "default" | "advanced" | "scan";
 
+/** link: directory junction/symlink to the bucket. copy: real folder copy tracked by the local ledger. */
+export type DeployMode = "link" | "copy";
+
 export interface HarnessDef {
   id: string;
   label: string;
@@ -24,6 +27,8 @@ export interface TargetDef {
   path: string;
   harnesses: string[];
   tier: TargetTier;
+  /** Defaults to "link". Use "copy" where a harness ignores junctions/symlinks or blocks reads outside its root. */
+  mode?: DeployMode;
   note?: string;
 }
 
@@ -49,14 +54,21 @@ export const TARGETS: TargetDef[] = [
     harnesses: ["codex", "opencode", "copilot", "omp", "pi", "gemini"],
     tier: "default",
   },
-  { id: "g-antigravity", scope: "global", path: ".gemini/config/skills", harnesses: ["antigravity"], tier: "default" },
+  { id: "g-gemini", scope: "global", path: ".gemini/skills", harnesses: ["gemini"], tier: "default" },
+  {
+    id: "g-antigravity",
+    scope: "global",
+    path: ".gemini/config/skills",
+    harnesses: ["antigravity"],
+    tier: "default",
+    mode: "copy",
+    note: "Antigravity ignores Windows directory junctions and blocks read_file outside ~/.gemini, so skills are copied here.",
+  },
   // Global, harness-specific
   { id: "g-opencode", scope: "global", path: ".config/opencode/skills", harnesses: ["opencode"], tier: "advanced" },
   { id: "g-copilot", scope: "global", path: ".copilot/skills", harnesses: ["copilot"], tier: "advanced" },
   { id: "g-omp", scope: "global", path: ".omp/agent/skills", harnesses: ["omp"], tier: "advanced" },
   { id: "g-pi", scope: "global", path: ".pi/agent/skills", harnesses: ["pi"], tier: "advanced" },
-  { id: "g-gemini", scope: "global", path: ".gemini/skills", harnesses: ["gemini", "antigravity"], tier: "advanced" },
-  // Global, scanned only
   {
     id: "g-codex-legacy",
     scope: "global",
@@ -76,12 +88,12 @@ export const TARGETS: TargetDef[] = [
     harnesses: ["codex", "opencode", "copilot", "omp", "pi", "antigravity", "gemini"],
     tier: "default",
   },
+  { id: "p-gemini", scope: "project", path: ".gemini/skills", harnesses: ["gemini"], tier: "default" },
   // Project, harness-specific
   { id: "p-opencode", scope: "project", path: ".opencode/skills", harnesses: ["opencode"], tier: "advanced" },
   { id: "p-github", scope: "project", path: ".github/skills", harnesses: ["copilot", "omp"], tier: "advanced" },
   { id: "p-omp", scope: "project", path: ".omp/skills", harnesses: ["omp"], tier: "advanced" },
   { id: "p-pi", scope: "project", path: ".pi/skills", harnesses: ["pi"], tier: "advanced" },
-  { id: "p-gemini", scope: "project", path: ".gemini/skills", harnesses: ["gemini"], tier: "advanced" },
 ];
 
 /**
@@ -102,6 +114,10 @@ export function targetsFor(scope: ScopeKind, tiers: TargetTier[] = ["default"]):
 
 export function targetById(id: string): TargetDef | undefined {
   return TARGETS.find((target) => target.id === id);
+}
+
+export function deployModeOf(target: Pick<TargetDef, "mode">): DeployMode {
+  return target.mode ?? "link";
 }
 
 /** `kind` is the entry's kind on disk; rules limited to some kinds match only those. */

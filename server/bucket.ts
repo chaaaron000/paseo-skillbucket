@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parse, stringify } from "smol-toml";
+import type { DeployMode } from "../shared/targets.ts";
+import { frontmatterDescription } from "./frontmatter.ts";
 import { bucketRoot, bucketSkillDir, bucketSkillsDir, isValidSkillId } from "./paths.ts";
 
 /** One `[[deploy]]` entry: a skill or a group, to target paths of its scope. */
@@ -15,6 +17,8 @@ export interface DeployFile {
   project?: { id: string; display?: string };
   /** Target paths a skill or group dropped into this scope goes to. */
   defaults?: string[];
+  /** Per-target deploy mode overrides for this scope (`target.path` → `"link"` | `"copy"`). */
+  modes?: Record<string, DeployMode>;
   deploy: DeployEntry[];
 }
 
@@ -60,10 +64,7 @@ export async function listBucketSkills(): Promise<string[]> {
 /** The frontmatter `description`, for display only. */
 export async function readDescription(skill: string): Promise<string | undefined> {
   try {
-    const text = await readFile(path.join(bucketSkillDir(skill), "SKILL.md"), "utf8");
-    const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-    const line = front?.split(/\r?\n/).find((value) => value.startsWith("description:"));
-    return line?.slice("description:".length).trim().replace(/^["']|["']$/g, "") || undefined;
+    return frontmatterDescription(await readFile(path.join(bucketSkillDir(skill), "SKILL.md"), "utf8"));
   } catch {
     return undefined;
   }
@@ -100,9 +101,17 @@ export async function readDeployFile(file: string): Promise<DeployFile> {
   const data = await readToml(file);
   const deploy = Array.isArray(data.deploy) ? data.deploy : [];
   const project = data.project as DeployFile["project"] | undefined;
+  const rawModes = data.modes && typeof data.modes === "object" && !Array.isArray(data.modes) ? (data.modes as Record<string, unknown>) : undefined;
+  const modes: Record<string, DeployMode> = {};
+  if (rawModes) {
+    for (const [targetPath, mode] of Object.entries(rawModes)) {
+      if (mode === "link" || mode === "copy") modes[targetPath] = mode;
+    }
+  }
   return {
     project: project ? { id: String(project.id), display: project.display } : undefined,
     defaults: Array.isArray(data.defaults) ? data.defaults.map(String) : undefined,
+    ...(Object.keys(modes).length ? { modes } : {}),
     deploy: deploy.map((entry: Record<string, unknown>) => ({
       skill: typeof entry.skill === "string" ? entry.skill : undefined,
       group: typeof entry.group === "string" ? entry.group : undefined,
@@ -114,6 +123,11 @@ export async function readDeployFile(file: string): Promise<DeployFile> {
 export async function writeDeployFile(file: string, value: DeployFile): Promise<void> {
   const out: Record<string, unknown> = {};
   if (value.defaults) out.defaults = value.defaults;
+  if (value.modes && Object.keys(value.modes).length) {
+    const sorted: Record<string, DeployMode> = {};
+    for (const key of Object.keys(value.modes).sort((a, b) => a.localeCompare(b))) sorted[key] = value.modes[key];
+    out.modes = sorted;
+  }
   if (value.project) out.project = { ...value.project };
   out.deploy = value.deploy
     .filter((entry) => entry.targets.length > 0)

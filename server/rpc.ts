@@ -8,27 +8,34 @@ import {
   bucketInfo,
   deployAdd,
   deployApply,
+  deployApplyPoll,
+  deployApplyStart,
   deployRemove,
   deployRemoveMany,
   deploySetDefaults,
+  deploySetTargetMode,
   deployPlan,
   deployToggle,
   deployToggleGroup,
+  discoverPoll,
+  discoverStart,
   groupDelete,
   groupSave,
   groupsList,
   bucketRestore,
   importCommit,
   importDiscard,
-  importStage,
+  importPoll,
+  importStart,
+  jobCancel,
   updatesApply,
-  updatesCheck,
+  updatesPoll,
+  updatesStart,
   inboxCollect,
   inboxLoad,
   matrixLoad,
   projectLink,
   scopesList,
-  sourcesDiscover,
   sourcesLink,
   syncResetRemote,
   syncRun,
@@ -47,10 +54,11 @@ import {
   readGroups,
   readSkillMeta,
 } from "./bucket.ts";
-import { discoverSources, linkSuggested } from "./discover.ts";
+import { discardDiscoverStages, discoverSources, linkSuggested, type DiscoverResult } from "./discover.ts";
 import { bucketFolders, removeFromBucket } from "./remove.ts";
 import { deleteGroup, loadGroupDefs, saveGroup, toggleGroupDeploy } from "./groups.ts";
-import { checkUpdates, commitStage, discardStage, stageLocal, stageRemote } from "./importer.ts";
+import { checkUpdates, commitStage, discardStage, discardUpdateStages, stageLocal, stageRemote, type Staged, type UpdateCheck } from "./importer.ts";
+import { cancelJob, pollJob, startJob } from "./jobs.ts";
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
 import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
@@ -66,6 +74,7 @@ import {
   removeFromScope,
   removeManyFromScope,
   setDefaultTargets,
+  setTargetMode,
   toggleDeploy,
 } from "./service.ts";
 
@@ -184,6 +193,11 @@ export function registerRpcs(server: PluginServerContext): void {
     return { ok: true as const };
   });
 
+  server.handle(deploySetTargetMode, async ({ scope, targetId, mode }) => {
+    await setTargetMode(scope, targetId, mode);
+    return { ok: true as const };
+  });
+
   server.handle(deployPlan, async ({ scope }) => {
     const { actions, conflicts } = await planScope(scope);
     return { actions, conflicts };
@@ -193,6 +207,15 @@ export function registerRpcs(server: PluginServerContext): void {
     const results = await applyScope(scope);
     return { results, matrix: await loadMatrix(scope, advanced) };
   });
+
+  server.handle(deployApplyStart, ({ scope, advanced }) => ({
+    jobId: startJob("apply", async ({ progress }) => {
+      const results = await applyScope(scope, undefined, { onProgress: (done, total) => progress({ done, total }) });
+      return { results, matrix: await loadMatrix(scope, advanced) };
+    }),
+  }));
+
+  server.handle(deployApplyPoll, ({ jobId }) => pollJob("apply", jobId));
 
   server.handle(groupsList, async () => {
     const names = await listBucketSkills();
@@ -228,7 +251,20 @@ export function registerRpcs(server: PluginServerContext): void {
     return { ok: true as const };
   });
 
-  server.handle(importStage, ({ kind, source }) => (kind === "remote" ? stageRemote(source) : stageLocal(source)));
+  server.handle(importStart, ({ kind, source }) => ({
+    jobId: startJob<Staged>(
+      "import",
+      ({ signal }) => (kind === "remote" ? stageRemote(source, signal) : stageLocal(source)),
+      (staged) => discardStage(staged.stageId),
+    ),
+  }));
+
+  server.handle(importPoll, ({ jobId }) => pollJob<Staged>("import", jobId));
+
+  server.handle(jobCancel, ({ jobId }) => {
+    cancelJob(jobId);
+    return { ok: true as const };
+  });
 
   server.handle(importCommit, async ({ stageId, names, group, replace }) => ({
     results: await commitStage(stageId, names, { group: group?.trim() || undefined, replace }),
@@ -239,9 +275,21 @@ export function registerRpcs(server: PluginServerContext): void {
     return { ok: true as const };
   });
 
-  server.handle(updatesCheck, () => checkUpdates());
+  server.handle(updatesStart, () => ({
+    jobId: startJob<UpdateCheck>("updates", ({ signal, progress }) => checkUpdates({ signal, progress }), discardUpdateStages),
+  }));
 
-  server.handle(sourcesDiscover, ({ names, sources }) => discoverSources(names, sources));
+  server.handle(updatesPoll, ({ jobId }) => pollJob<UpdateCheck>("updates", jobId));
+
+  server.handle(discoverStart, ({ names, sources }) => ({
+    jobId: startJob<DiscoverResult>(
+      "discover",
+      ({ signal, progress }) => discoverSources(names, sources, { signal, progress }),
+      discardDiscoverStages,
+    ),
+  }));
+
+  server.handle(discoverPoll, ({ jobId }) => pollJob<DiscoverResult>("discover", jobId));
 
   server.handle(sourcesLink, async ({ items }) => ({ results: await linkSuggested(items) }));
 

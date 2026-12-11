@@ -6,7 +6,7 @@ import { bucketRemove } from "../shared/rpc.ts";
 import { Button, errorText, type Styles } from "./ui.tsx";
 
 /**
- * Confirms taking skills out of the bucket (`names: undefined` means all). Previews which ones
+ * Confirms deleting skills from the bucket (`names: undefined` means all). Previews which ones
  * stay because some scope still reads them through a bucket link.
  */
 export function RemoveDialog({
@@ -32,7 +32,7 @@ export function RemoveDialog({
     onSuccess: ({ results }) => {
       const removed = results.filter((result) => result.status === "removed").length;
       const kept = results.filter((result) => result.status === "in-use").length;
-      toast.show(`${removed}개를 버킷에서 뺐습니다${kept ? ` · 배포 중인 ${kept}개는 남김` : ""}.`, { variant: "success" });
+      toast.show(`${removed}개를 버킷에서 삭제했습니다${kept ? ` · 배포 중인 ${kept}개는 남김` : ""}.`, { variant: "success" });
       onClose();
       void queryClient.invalidateQueries();
     },
@@ -43,7 +43,7 @@ export function RemoveDialog({
   const removable = results.filter((result) => result.status === "removed");
   const inUse = results.filter((result) => result.status === "in-use");
   return (
-    <Modal title={request?.names ? "버킷에서 빼기" : "버킷 전체 빼기"} open={request !== null} onOpenChange={(open) => !open && onClose()}>
+    <Modal title={request?.names ? "버킷에서 삭제" : "버킷 전체 비우기"} open={request !== null} onOpenChange={(open) => !open && onClose()}>
       <Modal.Content>
         <View style={{ gap: 8 }}>
           {preview.isLoading ? <Text style={styles.muted}>확인 중…</Text> : null}
@@ -51,13 +51,13 @@ export function RemoveDialog({
           {preview.data ? (
             <>
               <Text style={styles.text}>
-                {removable.length}개를 버킷에서 뺍니다. 하네스 폴더나 프로젝트는 건드리지 않고, 빼낸 폴더는 버킷의 .local/removed로 옮겨
+                {removable.length}개를 버킷에서 삭제합니다. 하네스 폴더나 프로젝트는 건드리지 않고, 삭제한 폴더는 버킷의 .local/removed로 옮겨
                 둡니다. 그 스킬의 배포 선언과 내 그룹 소속도 함께 지웁니다.
               </Text>
               {removable.length <= 20 ? <Text style={styles.muted}>{removable.map((result) => result.name).join(", ")}</Text> : null}
               {inUse.length ? (
                 <View style={{ gap: 2 }}>
-                  <Text style={styles.warning}>배포 중이라 남기는 스킬 {inUse.length}개 (먼저 배포에서 빼고 적용하세요)</Text>
+                  <Text style={styles.warning}>배포 중이라 남기는 스킬 {inUse.length}개 (먼저 배포를 해제하고 적용하세요)</Text>
                   {inUse.slice(0, 10).map((result) => (
                     <Text key={result.name} style={styles.muted}>
                       {result.name} — {result.usedAt?.join(", ")}
@@ -68,8 +68,9 @@ export function RemoveDialog({
               <View style={styles.row}>
                 <Button
                   styles={styles}
-                  primary
-                  label={run.isPending ? "빼는 중…" : `${removable.length}개 빼기`}
+                  variant="danger"
+                  icon="Trash2"
+                  label={run.isPending ? "삭제 중…" : `${removable.length}개 버킷에서 삭제`}
                   disabled={run.isPending || !removable.length}
                   onPress={() => run.mutate()}
                 />

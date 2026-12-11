@@ -7,10 +7,11 @@ import { Text, View } from "react-native";
 import { bucketCreate, bucketInfo } from "../shared/rpc.ts";
 import { GroupsView } from "./groups-view.tsx";
 import { InstallBar } from "./install-bar.tsx";
+import { OverlayRoot } from "./overlay.tsx";
 import { RestoreCard, SyncView } from "./sync-view.tsx";
-import { Button, errorText, makeStyles } from "./ui.tsx";
+import { Button, CopyButton, LoadingBlock, ToneIcon, errorText, makeStyles, useRememberedValue } from "./ui.tsx";
 import { UpdatesView } from "./updates-view.tsx";
-import { BucketWorkspace } from "./workspace.tsx";
+import { BucketWorkspace, GLOBAL_KEY, projectKey } from "./workspace.tsx";
 
 type Dialog = "groups" | "updates" | "sync";
 const DIALOG_TITLES: Record<Dialog, string> = { groups: "그룹 관리", updates: "업데이트", sync: "백업 · 동기화" };
@@ -18,6 +19,8 @@ const DIALOG_TITLES: Record<Dialog, string> = { groups: "그룹 관리", updates
 export function BucketScreen({ theme, layout }: PluginScreenProps) {
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  // Here rather than in the workspace: the sync dialog switches it too, and it outlives the screen.
+  const [scopeKey, setScopeKey] = useRememberedValue("scope", GLOBAL_KEY);
   const toast = useToast();
   const queryClient = useQueryClient();
 
@@ -30,7 +33,13 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
     onError: (error) => toast.error(errorText(error)),
   });
 
-  if (info.isLoading) return <View style={styles.screen} />;
+  if (info.isLoading) {
+    return (
+      <View style={styles.screen}>
+        <LoadingBlock />
+      </View>
+    );
+  }
   if (info.error) {
     return (
       <View style={[styles.screen, styles.body]}>
@@ -46,7 +55,7 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
           <Text style={styles.text}>아직 버킷이 없습니다. 스킬 원본을 모아 둘 폴더를 만듭니다.</Text>
           <Text style={styles.muted}>{info.data.root}</Text>
           <View style={styles.row}>
-            <Button styles={styles} primary label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
+            <Button styles={styles} variant="primary" icon="PackagePlus" label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
           </View>
         </View>
         <RestoreCard styles={styles} />
@@ -54,18 +63,20 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
     );
   }
 
+  // The host already titles the screen; this line says which bucket it is.
   const header = (
     <View style={[styles.row, { justifyContent: "space-between" as const }]}>
-      <View style={{ gap: 2 }}>
-        <Text style={styles.title}>Skill Bucket</Text>
-        <Text style={styles.muted}>
-          {info.data?.root} · 스킬 {info.data?.skills ?? 0}개
+      <View style={[styles.line, { flexShrink: 1, minWidth: 0, gap: 6 }]}>
+        <ToneIcon styles={styles} name="PackageOpen" size={16} />
+        <Text style={[styles.muted, { flexShrink: 1 }]} numberOfLines={1}>
+          {info.data?.root}
         </Text>
+        {info.data ? <CopyButton styles={styles} text={info.data.root} label="버킷 경로 복사" align="left" /> : null}
       </View>
-      <View style={styles.row}>
-        <Button styles={styles} label="그룹 관리" onPress={() => setDialog("groups")} />
-        <Button styles={styles} label="업데이트" onPress={() => setDialog("updates")} />
-        <Button styles={styles} label="백업 · 동기화" onPress={() => setDialog("sync")} />
+      <View style={[styles.row, { gap: 4 }]}>
+        <Button styles={styles} size="sm" variant="ghost" icon="Layers" label="그룹 관리" onPress={() => setDialog("groups")} />
+        <Button styles={styles} size="sm" variant="ghost" icon="RefreshCw" label="업데이트" onPress={() => setDialog("updates")} />
+        <Button styles={styles} size="sm" variant="ghost" icon="CloudUpload" label="백업 · 동기화" onPress={() => setDialog("sync")} />
       </View>
     </View>
   );
@@ -74,23 +85,36 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
     <>
       {header}
       <InstallBar styles={styles} />
-      <BucketWorkspace styles={styles} compact={layout.compact} />
+      <BucketWorkspace styles={styles} compact={layout.compact} scopeKey={scopeKey} onScopeChange={setScopeKey} />
+    </>
+  );
+
+  return (
+    <OverlayRoot styles={styles} style={styles.screen}>
+      {/* Wide: the two panes fill the screen and scroll on their own. Compact: everything stacks. */}
+      {layout.compact ? (
+        <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
+          {content}
+        </ScrollView>
+      ) : (
+        <View style={[styles.screen, styles.body]}>{content}</View>
+      )}
       <Modal title={dialog ? DIALOG_TITLES[dialog] : ""} open={dialog !== null} onOpenChange={(open) => !open && setDialog(null)}>
         <Modal.Content>
           {dialog === "groups" ? <GroupsView styles={styles} /> : null}
           {dialog === "updates" ? <UpdatesView styles={styles} /> : null}
-          {dialog === "sync" ? <SyncView styles={styles} emptyBucket={(info.data?.skills ?? 0) === 0} /> : null}
+          {dialog === "sync" ? (
+            <SyncView
+              styles={styles}
+              emptyBucket={(info.data?.skills ?? 0) === 0}
+              onOpenProject={(root) => {
+                setDialog(null);
+                setScopeKey(projectKey(root));
+              }}
+            />
+          ) : null}
         </Modal.Content>
       </Modal>
-    </>
-  );
-
-  // Wide: the two panes fill the screen and scroll on their own. Compact: everything stacks.
-  return layout.compact ? (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
-      {content}
-    </ScrollView>
-  ) : (
-    <View style={[styles.screen, styles.body]}>{content}</View>
+    </OverlayRoot>
   );
 }

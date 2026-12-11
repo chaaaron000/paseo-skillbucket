@@ -1,16 +1,15 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { inboxCollect, type InboxItem, type Scope } from "../shared/rpc.ts";
-import { HARNESSES, targetById } from "../shared/targets.ts";
-import { Button, errorText, type Styles } from "./ui.tsx";
+import { inboxCollect, type CollectResult as Result, type InboxItem, type Scope } from "../shared/rpc.ts";
+import { targetById } from "../shared/targets.ts";
+import { harnessLabel, targetLabel } from "./labels.ts";
+import { Button, IconLine, Notice, RadioMark, errorText, type Styles } from "./ui.tsx";
 
 export type CollectIntent = "copy" | "adopt";
 type Mode = "copy" | "adopt" | "consolidate";
-type Result = RpcOutput<typeof inboxCollect>["results"][number];
 
 const MODES: { value: Mode; label: string; detail: string }[] = [
   {
@@ -36,8 +35,6 @@ const VERB: Record<Result["status"], string> = {
   conflict: "충돌",
   error: "오류",
 };
-
-const shortPath = (targetId: string) => targetById(targetId)?.path.replace(/\/skills$/, "") ?? targetId;
 
 /** Confirms collecting or adopting inbox skills, previewing every change per folder first. */
 export function CollectDialog({
@@ -89,7 +86,7 @@ export function CollectDialog({
   const byFolder = new Map<string, Map<Result["status"], number>>();
   for (const result of results) {
     if (result.status === "error" || result.status === "conflict") continue;
-    const folder = manyScopes ? `${scopeLabel(result.scope)} · ${shortPath(result.targetId)}` : shortPath(result.targetId);
+    const folder = manyScopes ? `${scopeLabel(result.scope)} · ${targetLabel(result.targetId)}` : targetLabel(result.targetId);
     const counts = byFolder.get(folder) ?? new Map();
     counts.set(result.status, (counts.get(result.status) ?? 0) + 1);
     byFolder.set(folder, counts);
@@ -110,7 +107,6 @@ export function CollectDialog({
     );
     for (const harness of before) if (!after.has(harness)) lost.set(harness, (lost.get(harness) ?? 0) + 1);
   }
-  const harnessLabel = (id: string) => HARNESSES.find((harness) => harness.id === id)?.label ?? id;
 
   return (
     <Modal title={request?.intent === "copy" ? "버킷에 담기" : "인수하기"} open={request !== null} onOpenChange={(open) => !open && onClose()}>
@@ -129,7 +125,9 @@ export function CollectDialog({
                       style={[styles.row, { alignItems: "flex-start" as const, flexWrap: "nowrap" as const }]}
                       onPress={() => setAdoptMode(option.value)}
                     >
-                      <Text style={styles.text}>{on ? "◉" : "○"}</Text>
+                      <View style={{ paddingTop: 2 }}>
+                        <RadioMark styles={styles} on={on} />
+                      </View>
                       <View style={{ flexShrink: 1 }}>
                         <Text style={styles.text}>{option.label}</Text>
                         <Text style={styles.muted}>{option.detail}</Text>
@@ -154,22 +152,23 @@ export function CollectDialog({
               </Text>
             ))}
             {lost.size ? (
-              <View style={[styles.card, { borderColor: styles.colors.statusWarning, padding: 8, gap: 4 }]}>
-                <Text style={styles.warning}>이렇게 하면 다음 하네스에서 안 보이게 되는 스킬이 있습니다</Text>
+              <Notice styles={styles} tone="warning" title="이렇게 하면 다음 하네스에서 안 보이게 되는 스킬이 있습니다">
                 {[...lost].map(([harness, count]) => (
                   <Text key={harness} style={styles.text}>
                     {harnessLabel(harness)} <Text style={styles.muted}>· 스킬 {count}개</Text>
                   </Text>
                 ))}
                 <Text style={styles.muted}>
-                  쓰는 하네스라면, 오른쪽 위 "놓으면 배포될 경로"에서 그 하네스가 읽는 경로를 켠 뒤 다시 여세요. 쓰지 않는 하네스면 그대로 진행해도 됩니다.
+                  쓰는 하네스라면, 배포 패널의 "기본 배포 경로"에서 그 하네스가 읽는 경로를 켠 뒤 다시 여세요. 쓰지 않는 하네스면 그대로 진행해도 됩니다.
                 </Text>
-              </View>
+              </Notice>
             ) : null}
             {problems.slice(0, 20).map((result) => (
-              <Text key={`${result.name}:${result.targetId}`} style={styles.warning}>
-                ⚠️ {result.name} ({manyScopes ? `${scopeLabel(result.scope)} · ` : ""}{shortPath(result.targetId)}): {result.message ?? VERB[result.status]}
-              </Text>
+              <IconLine key={`${result.name}:${result.targetId}`} styles={styles} icon="TriangleAlert" tone="warning">
+                <Text style={styles.warning}>
+                  {result.name} ({manyScopes ? `${scopeLabel(result.scope)} · ` : ""}{targetLabel(result.targetId)}): {result.message ?? VERB[result.status]}
+                </Text>
+              </IconLine>
             ))}
             {problems.length > 20 ? <Text style={styles.muted}>…외 {problems.length - 20}건</Text> : null}
             {mode !== "copy" ? (
@@ -180,7 +179,7 @@ export function CollectDialog({
             <View style={styles.row}>
               <Button
                 styles={styles}
-                primary
+                variant="primary"
                 label={run.isPending ? "처리 중…" : "실행"}
                 disabled={run.isPending || !preview.data}
                 onPress={() => run.mutate()}

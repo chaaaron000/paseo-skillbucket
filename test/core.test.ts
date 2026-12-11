@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { computedHash } from "../server/hash.ts";
-import { createLink, inspectEntry, removeLink } from "../server/links.ts";
+import { createCopy, createLink, inspectEntry, removeCopy, removeLink, updateCopy } from "../server/links.ts";
+import { pruneLedger, readLedger } from "../server/ledger.ts";
 import { expandDesired, plan, type TargetSnapshot } from "../server/plan.ts";
 import { normalizeRemote } from "../server/project-id.ts";
 import { targetById } from "../shared/targets.ts";
@@ -195,4 +196,148 @@ test("lstat sees our links as links (guards removeLink on this platform)", async
   const link = path.join(scratch, "lstat-link");
   await createLink(source, link);
   assert.ok((await lstat(link)).isSymbolicLink());
+});
+
+describe("copies and ledger", () => {
+  test("createCopy, 3-way hash classification, updateCopy, drift protection, and removeCopy", async () => {
+    const prevDir = process.env.SKILLBUCKET_DIR;
+    const bucketDir = path.join(scratch, "copy-bucket");
+    process.env.SKILLBUCKET_DIR = bucketDir;
+    try {
+      const skillsDir = path.join(bucketDir, "skills");
+      const source = await skillFolder(path.join(skillsDir, "agy-skill"), { "SKILL.md": "v1\n", ".git/HEAD": "ignore" });
+      const copyPath = path.join(scratch, "copy-target", "agy-skill");
+
+      await createCopy(source, copyPath, "g-antigravity", "agy-skill");
+      assert.equal((await lstat(copyPath)).isSymbolicLink(), false);
+      assert.equal(existsSync(path.join(copyPath, ".git")), false);
+      await assert.rejects(createCopy(source, copyPath, "g-antigravity", "agy-skill"), /Already exists/);
+
+      let ledger = await readLedger();
+      assert.equal((await inspectEntry(copyPath, skillsDir, { ledger })).kind, "copy-bucket");
+
+      // Bucket changes → copy becomes stale and can be updated safely.
+      await writeFile(path.join(source, "SKILL.md"), "v2\n");
+      assert.equal((await inspectEntry(copyPath, skillsDir, { ledger })).kind, "copy-stale");
+      await updateCopy(source, copyPath, "g-antigravity", "agy-skill");
+      assert.equal(await readFile(path.join(copyPath, "SKILL.md"), "utf8"), "v2\n");
+      ledger = await readLedger();
+      assert.equal((await inspectEntry(copyPath, skillsDir, { ledger })).kind, "copy-bucket");
+
+      // Local edit on the copy → drifted; neither updateCopy nor removeCopy may touch it.
+      await writeFile(path.join(copyPath, "SKILL.md"), "local edit\n");
+      assert.equal((await inspectEntry(copyPath, skillsDir, { ledger })).kind, "copy-drifted");
+      await assert.rejects(updateCopy(source, copyPath, "g-antigravity", "agy-skill"), /modified on disk/);
+      await assert.rejects(removeCopy(copyPath), /modified on disk/);
+      assert.equal(await readFile(path.join(copyPath, "SKILL.md"), "utf8"), "local edit\n");
+
+      // Restoring the expected content allows removeCopy to succeed cleanly while keeping the bucket.
+      await writeFile(path.join(copyPath, "SKILL.md"), "v2\n");
+      await removeCopy(copyPath);
+      assert.equal(existsSync(copyPath), false);
+      assert.equal(await readFile(path.join(source, "SKILL.md"), "utf8"), "v2\n");
+      assert.equal(Object.keys((await readLedger()).entries).length, 0);
+
+      // Unrecorded folders and links are never removed by removeCopy.
+      const unrecorded = await skillFolder(path.join(scratch, "copy-target", "foreign"), { "SKILL.md": "x\n" });
+      await assert.rejects(removeCopy(unrecorded), /Not recorded in ledger/);
+      const asLink = path.join(scratch, "copy-target", "as-link");
+      await createLink(source, asLink);
+      await assert.rejects(removeCopy(asLink), /Not a real copy/);
+
+      // pruneLedger drops entries whose folders disappeared externally.
+      const ephemeral = path.join(scratch, "copy-target", "gone-later");
+      await createCopy(source, ephemeral, "g-antigravity", "agy-skill");
+      await rm(ephemeral, { recursive: true });
+      assert.equal(await pruneLedger(), 1);
+      assert.equal(Object.keys((await readLedger()).entries).length, 0);
+    } finally {
+      if (prevDir === undefined) delete process.env.SKILLBUCKET_DIR;
+      else process.env.SKILLBUCKET_DIR = prevDir;
+    }
+  });
+
+  test("plan handles copy targets, stale updates, drift conflicts, and link-to-copy migration", () => {
+    const agy = targetById("g-antigravity")!;
+    const bucketSkillsDir = path.join("B", "skills");
+    const desired = expandDesired(
+      [
+        { skill: "fresh", targets: [".gemini/config/skills"] },
+        { skill: "migrated", targets: [".gemini/config/skills"] },
+        { skill: "stale", targets: [".gemini/config/skills"] },
+        { skill: "edited", targets: [".gemini/config/skills"] },
+      ],
+      {},
+      [agy],
+    );
+    const result = plan({
+      bucketSkills: new Set(["fresh", "migrated", "stale", "edited", "unused"]),
+      desired,
+      bucketSkillsDir,
+      targets: [
+        {
+          def: agy,
+          absPath: path.join("H", ".gemini", "config", "skills"),
+          exists: true,
+          entries: new Map([
+            ["migrated", { kind: "link-bucket", path: "x" }],
+            ["stale", { kind: "copy-stale", path: "x", realPath: "x" }],
+            ["edited", { kind: "copy-drifted", path: "x", realPath: "x" }],
+            ["unused", { kind: "copy-bucket", path: "x", realPath: "x" }],
+          ]),
+        },
+      ],
+    });
+    const stateOf = (name: string) => result.rows.find((row) => row.skill === name)!.cells[0].state;
+    assert.equal(stateOf("fresh"), "missing");
+    assert.equal(stateOf("migrated"), "outdated");
+    assert.equal(stateOf("stale"), "outdated");
+    assert.equal(stateOf("edited"), "drifted");
+    assert.equal(stateOf("unused"), "leftover");
+    assert.deepEqual(
+      result.actions.map((action) => `${action.kind}:${action.skill}`),
+      ["remove-link:migrated", "remove-copy:unused", "update-copy:stale", "create-copy:fresh", "create-copy:migrated"],
+    );
+    assert.deepEqual(
+      result.conflicts.map((conflict) => `${conflict.skill}:${conflict.reason}`),
+      ["edited:drifted"],
+    );
+  });
+
+  test("plan respects per-scope mode overrides in both directions (link ↔ copy)", () => {
+    const claude = targetById("g-claude")!;
+    const agy = targetById("g-antigravity")!;
+    const bucketSkillsDir = path.join("B", "skills");
+    const desired = expandDesired(
+      [{ skill: "s", targets: [".claude/skills", ".gemini/config/skills"] }],
+      {},
+      [claude, agy],
+    );
+    const result = plan({
+      bucketSkills: new Set(["s"]),
+      desired,
+      bucketSkillsDir,
+      targets: [
+        {
+          def: claude,
+          absPath: path.join("H", ".claude", "skills"),
+          exists: true,
+          mode: "copy",
+          entries: new Map([["s", { kind: "link-bucket", path: "x" }]]),
+        },
+        {
+          def: agy,
+          absPath: path.join("H", ".gemini", "config", "skills"),
+          exists: true,
+          mode: "link",
+          entries: new Map([["s", { kind: "copy-bucket", path: "x", realPath: "x" }]]),
+        },
+      ],
+    });
+    assert.deepEqual(result.rows[0].cells.map((cell) => cell.state), ["outdated", "outdated"]);
+    assert.deepEqual(
+      result.actions.map((action) => `${action.kind}:${action.targetId}`),
+      ["remove-link:g-claude", "remove-copy:g-antigravity", "create-copy:g-claude", "create-link:g-antigravity"],
+    );
+  });
 });
