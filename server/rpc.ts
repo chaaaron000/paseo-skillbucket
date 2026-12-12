@@ -19,6 +19,9 @@ import {
   deployToggleGroup,
   discoverPoll,
   discoverStart,
+  githubAccountRpc,
+  githubBackupPoll,
+  githubBackupStart,
   groupDelete,
   groupSave,
   groupsList,
@@ -55,13 +58,14 @@ import {
   readSkillMeta,
 } from "./bucket.ts";
 import { discardDiscoverStages, discoverSources, linkSuggested, type DiscoverResult } from "./discover.ts";
+import { githubAccount } from "./github.ts";
 import { bucketFolders, removeFromBucket } from "./remove.ts";
 import { deleteGroup, loadGroupDefs, saveGroup, toggleGroupDeploy } from "./groups.ts";
 import { checkUpdates, commitStage, discardStage, discardUpdateStages, stageLocal, stageRemote, type Staged, type UpdateCheck } from "./importer.ts";
 import { cancelJob, pollJob, startJob } from "./jobs.ts";
 import { bucketRoot } from "./paths.ts";
 import { linkProject, projectIdFor } from "./project-id.ts";
-import { resetToRemote, restore, setRemote, sync, syncStatus } from "./sync.ts";
+import { backupToGitHub, resetToRemote, restore, setRemote, sync, syncStatus, withGitLock } from "./sync.ts";
 import {
   addToScope,
   applyScope,
@@ -152,17 +156,23 @@ export function registerRpcs(server: PluginServerContext): void {
 
   server.handle(syncStatusRpc, () => syncStatus());
 
+  server.handle(githubAccountRpc, async () => ({ owner: await githubAccount() }));
+  server.handle(githubBackupStart, ({ owner, name }) => ({
+    jobId: startJob("github-backup", () => withGitLock(() => backupToGitHub(owner, name))),
+  }));
+  server.handle(githubBackupPoll, ({ jobId }) => pollJob<string>("github-backup", jobId));
+
   server.handle(syncSetRemote, async ({ url }) => {
-    await setRemote(url);
+    await withGitLock(() => setRemote(url));
     return syncStatus();
   });
 
-  server.handle(syncRun, () => sync());
+  server.handle(syncRun, () => withGitLock(sync));
 
-  server.handle(syncResetRemote, () => resetToRemote());
+  server.handle(syncResetRemote, () => withGitLock(resetToRemote));
 
   server.handle(bucketRestore, async ({ url }) => {
-    await restore(url);
+    await withGitLock(() => restore(url));
     return { ok: true as const };
   });
 

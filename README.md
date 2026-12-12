@@ -28,7 +28,7 @@ Every coding-agent harness reads skills from a different set of folders, and man
   - Switch any target folder between **Link** and **Copy** per scope directly from the UI; existing deployments migrate cleanly (`link ↔ copy`) on apply.
   - **3-way hash protection** (disk vs. ledger vs. bucket) automatically flags bucket updates as `outdated` for safe refresh while protecting locally modified copies (`drifted`) from overwrite or removal.
 - **Flexible Skill Intake & Updates**
-  - **Remote install**: Fetch from GitHub `owner/repo`, repository/subfolder URLs, pinned tags/commits, or pasted `npx skills add ...` commands using `npx skills@1.9.0` (telemetry disabled) in an isolated staging folder, reviewing executable scripts before importing.
+  - **Remote install**: Fetch from GitHub `owner/repo`, repository/subfolder URLs, pinned tags/commits, or pasted `npx skills add ...` commands using `skills@1.9.0` (locked dependencies, telemetry disabled) in an isolated staging folder, reviewing executable scripts before importing.
   - **Local folder import**: Import a single skill folder or a directory containing multiple skills.
   - **Inbox (Collect / Adopt / Consolidate)**: Automatically detects skills installed by other tools across global and project folders, groups identical copies by content hash, recovers upstream metadata from existing lock files, and backs up real folders to `.local/adopted-backup/` before adoption.
   - **Source discovery & updates**: Match unattributed skills against upstream repositories and check/apply updates from recorded sources.
@@ -38,6 +38,7 @@ Every coding-agent harness reads skills from a different set of folders, and man
   - Automatically deploys project skills into newly created Paseo worktrees via the `worktree.create.after` hook.
   - Keeps deployed links and copies out of Git status using `.git/info/exclude` (never pollutes tracked files).
 - **Git Backup & Restore**
+  - With no remote configured, create a private GitHub.com repository and back up in one step. Sign in with `gh auth login` on the Paseo host, then confirm the personal account and repository name (default `skillbucket-backup`). Check the bucket and current branch history for secrets first. Future syncs reuse the same remote.
   - Sync `~/.skillbucket` (skills, metadata, groups, global & project deployment declarations) to a private Git remote using your existing Git credentials, and restore onto a new machine.
 
 ---
@@ -83,7 +84,7 @@ Skill Bucket deploys by **folder** and shows which harnesses read each folder.
 ## Requirements
 
 - **Paseo** `>= 0.17.4` with plugins enabled
-- **Node.js** `>= 22.20` with `npx` on the daemon's `PATH` (for remote skill downloads)
+- **npm** on the daemon's `PATH` for installation and **Node.js** `>= 22.20` for remote downloads. After confirmation, the plugin prepares the locked skills CLI in a temporary folder once per session.
 - **Git** (for bucket backup/sync and `.git/info/exclude` management)
 
 ---

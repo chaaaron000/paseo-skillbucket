@@ -6,6 +6,7 @@ import { View } from "react-native";
 import { importCommit, importDiscard, importPoll, importStart, type StagedData } from "../shared/rpc.ts";
 import type { NameSet } from "../shared/types.ts";
 import { parseInstallCommand } from "../shared/install-command.ts";
+import { useDownloadConfirmation } from "./download-confirmation.tsx";
 import { StagedReview, defaultChoice } from "./staged-review.tsx";
 import { Button, Dropdown, HintPressable, ToneIcon, errorText, type Styles } from "./ui.tsx";
 import { formatElapsed, useJob } from "./use-job.ts";
@@ -36,6 +37,7 @@ export function InstallBar({ styles }: { styles: Styles }) {
   const discard = useRpc(importDiscard);
   const [method, setMethod] = useState<Method>("remote");
   const [source, setSource] = useState("");
+  const download = useDownloadConfirmation(styles);
   const [staged, setStaged] = useState<StagedData | null>(null);
   const [chosen, setChosen] = useState<NameSet>(new Set());
   const [group, setGroup] = useState("");
@@ -57,7 +59,10 @@ export function InstallBar({ styles }: { styles: Styles }) {
     if (!source.trim() || fetchSource.running) return;
     // A pasted `skills add owner/repo --skill a b` command works as well as a bare source.
     const parsed = method === "remote" ? parseInstallCommand(source) : undefined;
-    void fetchSource.run({ kind: method, source: parsed?.source ?? source.trim() }, parsed?.skills);
+    const target = parsed?.source ?? source.trim();
+    const run = () => void fetchSource.run({ kind: method, source: target }, parsed?.skills);
+    if (method === "remote") download.ask(target, run);
+    else run();
   };
   const bringIn = useMutation({
     mutationFn: () =>
@@ -88,6 +93,7 @@ export function InstallBar({ styles }: { styles: Styles }) {
     setStaged(null);
   };
 
+  if (download.prompt) return download.prompt;
   const current = METHODS.find((value) => value.value === method)!;
   return (
     <View>

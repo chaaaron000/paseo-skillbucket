@@ -6,8 +6,11 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import cliPackage from "./skills-cli/package.json" with { type: "json" };
+import cliLock from "./skills-cli/package-lock.json" with { type: "json" };
 import { listBucketSkills, readGroups, readSkillMeta, recordSkillMeta, type SkillMeta } from "./bucket.ts";
 import { saveGroup } from "./groups.ts";
 import { parseSource, subgroupOf } from "./sources.ts";
@@ -15,8 +18,28 @@ import { frontmatterDescription } from "./frontmatter.ts";
 import { computedHash } from "./hash.ts";
 import { bucketSkillDir, isValidSkillId, localDir } from "./paths.ts";
 
-/** Pinned so a CLI release cannot change where staged files land or what the lock holds. */
-export const SKILLS_CLI = "skills@1.9.0";
+// Prepare only on a confirmed remote operation. Share across downloads and never run
+// a downloader found in a restored bucket.
+let downloader: Promise<string> | undefined;
+
+async function prepareDownloader(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "skillbucket-cli-"));
+  try {
+    await writeFile(path.join(dir, "package.json"), JSON.stringify(cliPackage));
+    await writeFile(path.join(dir, "package-lock.json"), JSON.stringify(cliLock));
+    await runCli("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"], dir);
+    return dir;
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function disposeDownloader(): Promise<void> {
+  const dir = await downloader?.catch(() => undefined);
+  downloader = undefined;
+  if (dir) await rm(dir, { recursive: true, force: true });
+}
 
 const SCRIPT_EXTENSIONS = new Set([".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".exe", ".dll", ".so", ".dylib"]);
 
@@ -88,7 +111,7 @@ export async function discardStage(stageId: string): Promise<void> {
 
 /**
  * Remote sources the CLI understands: `owner/repo`, `owner/repo@skill`, Git URLs, archive URLs.
- * The character set keeps the value inert when Windows has to pass it through cmd.exe.
+ * Accept a source, never a CLI option.
  */
 export function isRemoteSource(source: string): boolean {
   return /^[A-Za-z0-9@:/._~#?=&+,-]+$/.test(source) && !source.startsWith("-") && /[/:]/.test(source);
@@ -105,14 +128,14 @@ export function suggestedGroupName(source: string): string | undefined {
 /** Large repositories take minutes; the user can cancel from the install bar meanwhile. */
 const CLI_TIMEOUT_MS = 10 * 60 * 1000;
 
-function runCli(args: string[], cwd: string, signal?: AbortSignal, timeoutMs = CLI_TIMEOUT_MS): Promise<string> {
+function runCli(command: "npm" | "node", args: string[], cwd: string, signal?: AbortSignal, timeoutMs = CLI_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error("Cancelled."));
-    const windows = process.platform === "win32";
-    // npx is a .cmd on Windows, which Node only runs through a shell; arguments are validated.
-    const child = spawn(windows ? "npx.cmd" : "npx", windows ? args.map((arg) => `"${arg}"`) : args, {
+    // Only fixed npm arguments need a shell on Windows. User sources go directly to Node.
+    const shell = command === "npm" && process.platform === "win32";
+    const child = spawn(shell ? "npm.cmd" : command, args, {
       cwd,
-      shell: windows,
+      shell,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1", GIT_TERMINAL_PROMPT: "0", CI: "1" },
@@ -137,7 +160,7 @@ function runCli(args: string[], cwd: string, signal?: AbortSignal, timeoutMs = C
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      reject(new Error(`Could not run npx (Node.js 22.20+ is needed): ${error.message}`));
+      reject(new Error(`Could not run ${command} (Node.js 22.20+ and npm are needed): ${error.message}`));
     });
     child.on("close", (code) => {
       if (settled) return;
@@ -147,14 +170,13 @@ function runCli(args: string[], cwd: string, signal?: AbortSignal, timeoutMs = C
       // The CLI draws boxes and colors; keep the last lines readable for error reports.
       const plain = out.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
       if (code === 0) resolve(plain);
-      else reject(new Error(`skills CLI exited with ${code}: ${plain.split("\n").filter((line) => line.trim()).slice(-6).join(" ")}`));
+      else reject(new Error(`${command} exited with ${code}: ${plain.split("\n").filter((line) => line.trim()).slice(-6).join(" ")}`));
     });
   });
 }
 
 /**
- * On Windows the child is cmd.exe; killing it alone leaves npx and git running, so the whole
- * process tree goes.
+ * Stop the whole process tree on Windows so Git subprocesses don't outlive a cancelled job.
  */
 function killTree(pid: number | undefined, fallback: () => void): void {
   if (process.platform !== "win32" || !pid) return fallback();
@@ -168,7 +190,13 @@ export async function stageRemote(source: string, signal?: AbortSignal): Promise
   if (!isRemoteSource(trimmed)) throw new Error(`Not a source the skills CLI accepts: ${source}`);
   const stageId = await newStage(trimmed);
   try {
-    await runCli(["-y", SKILLS_CLI, "add", trimmed, "--skill", "*", "-a", "codex", "--copy", "-y"], stageDir(stageId), signal);
+    if (signal?.aborted) throw new Error("Cancelled.");
+    downloader ??= prepareDownloader().catch((error) => {
+      downloader = undefined;
+      throw error;
+    });
+    const cli = path.join(await downloader, "node_modules", "skills", "bin", "cli.mjs");
+    await runCli("node", [cli, "add", trimmed, "--skill", "*", "-a", "codex", "--copy", "-y"], stageDir(stageId), signal);
     return await describeStage(stageId, trimmed, suggestedGroupName(trimmed));
   } catch (error) {
     await discardStage(stageId);

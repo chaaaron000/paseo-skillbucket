@@ -1,5 +1,5 @@
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, useTranslation } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
@@ -8,6 +8,7 @@ import { bucketCreate, bucketInfo } from "../shared/rpc.ts";
 import { GroupsView } from "./groups-view.tsx";
 import { InstallBar } from "./install-bar.tsx";
 import { OverlayRoot } from "./overlay.tsx";
+import { setupMessages } from "./setup-messages.ts";
 import { RestoreCard, SyncView } from "./sync-view.tsx";
 import { Button, CopyButton, LoadingBlock, ToneIcon, errorText, makeStyles, useRememberedValue } from "./ui.tsx";
 import { UpdatesView } from "./updates-view.tsx";
@@ -17,6 +18,7 @@ type Dialog = "groups" | "updates" | "sync";
 const DIALOG_TITLES: Record<Dialog, string> = { groups: "그룹 관리", updates: "업데이트", sync: "백업 · 동기화" };
 
 export function BucketScreen({ theme, layout }: PluginScreenProps) {
+  const { t } = useTranslation(setupMessages);
   const styles = useMemo(() => makeStyles(theme, layout.compact), [theme, layout.compact]);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   // Here rather than in the workspace: the sync dialog switches it too, and it outlives the screen.
@@ -49,13 +51,23 @@ export function BucketScreen({ theme, layout }: PluginScreenProps) {
   }
   if (info.data && !info.data.exists) {
     return (
-      <ScrollView style={styles.screen} contentContainerStyle={styles.body}>
-        <Text style={styles.title}>Skill Bucket</Text>
+      <ScrollView style={styles.screen} contentContainerStyle={[styles.body, { maxWidth: 680, width: "100%", alignSelf: "center", gap: 16 }]}>
+        <View style={{ gap: 6 }}>
+          <View style={styles.line}>
+            <ToneIcon styles={styles} name="PackageOpen" size={24} tone="accent" />
+            <Text style={styles.title}>Skill Bucket</Text>
+          </View>
+          <Text style={styles.muted}>{t("intro")}</Text>
+        </View>
         <View style={styles.card}>
-          <Text style={styles.text}>아직 버킷이 없습니다. 스킬 원본을 모아 둘 폴더를 만듭니다.</Text>
-          <Text style={styles.muted}>{info.data.root}</Text>
+          <Text style={styles.heading}>{t("newBucket")}</Text>
+          <Text style={styles.muted}>{t("location")}</Text>
+          <View style={styles.line}>
+            <ToneIcon styles={styles} name="Folder" />
+            <Text style={[styles.text, { flexShrink: 1 }]}>{info.data.root}</Text>
+          </View>
           <View style={styles.row}>
-            <Button styles={styles} variant="primary" icon="PackagePlus" label="버킷 만들기" onPress={() => create.mutate()} disabled={create.isPending} />
+            <Button styles={styles} variant="primary" icon="PackagePlus" label={t("create")} onPress={() => create.mutate()} disabled={create.isPending} />
           </View>
         </View>
         <RestoreCard styles={styles} />

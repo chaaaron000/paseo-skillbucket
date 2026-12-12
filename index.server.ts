@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { bucketExists } from "./server/bucket.ts";
+import { disposeDownloader } from "./server/importer.ts";
 import { registerRpcs } from "./server/rpc.ts";
 import { applyScope } from "./server/service.ts";
 
@@ -19,7 +20,8 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  return () => {
+  return async () => {
     removeHook();
+    await disposeDownloader();
   };
 }

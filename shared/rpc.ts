@@ -221,6 +221,12 @@ export const syncStatusRpc = defineRpc({
   output: syncStatusSchema,
 });
 
+export const githubAccountRpc = defineRpc({
+  name: "skillbucket.sync.github-account",
+  input: z.object({}),
+  output: z.object({ owner: z.string() }),
+});
+
 export const syncSetRemote = defineRpc({
   name: "skillbucket.sync.set-remote",
   input: z.object({ url: z.string().min(1) }),
@@ -393,6 +399,18 @@ function jobStateSchema<Result extends z.ZodType>(result: Result) {
     z.object({ state: z.literal("failed"), message: z.string() }),
   ]);
 }
+
+export const githubBackupStart = defineRpc({
+  name: "skillbucket.sync.github-start",
+  input: z.object({ owner: z.string().min(1), name: z.string().min(1).max(100) }),
+  output: jobStartedSchema,
+});
+
+export const githubBackupPoll = defineRpc({
+  name: "skillbucket.sync.github-poll",
+  input: z.object({ jobId: z.string() }),
+  output: jobStateSchema(z.string()),
+});
 
 /** Starts applying planned link/copy actions as a job so large copy batches never hit RPC timeout. */
 export const deployApplyStart = defineRpc({

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { importDiscard, updatesApply, updatesPoll, updatesStart, type UpdateCheckData } from "../shared/rpc.ts";
 import type { NameSet } from "../shared/types.ts";
+import { useDownloadConfirmation } from "./download-confirmation.tsx";
 import { Button, CheckMark, IconLine, errorText, type Styles } from "./ui.tsx";
 import { formatElapsed, useJob } from "./use-job.ts";
 
@@ -21,6 +22,7 @@ export function UpdatesView({ styles }: { styles: Styles }) {
   const apply = useRpc(updatesApply);
   const [updates, setUpdates] = useState<Updates | null>(null);
   const [chosen, setChosen] = useState<NameSet>(new Set());
+  const download = useDownloadConfirmation(styles);
 
   const runCheck = useJob("updates-check", useRpc(updatesStart), useRpc(updatesPoll), {
     onDone: (data: Updates) => {
@@ -51,6 +53,7 @@ export function UpdatesView({ styles }: { styles: Styles }) {
     onError: (error) => toast.error(errorText(error)),
   });
 
+  if (download.prompt) return download.prompt;
   return (
     <View style={{ gap: 10 }}>
       <Text style={styles.muted}>
@@ -63,7 +66,7 @@ export function UpdatesView({ styles }: { styles: Styles }) {
           icon="RefreshCw"
           label={runCheck.running ? checkLabel() : "업데이트 확인"}
           disabled={runCheck.running}
-          onPress={() => void runCheck.run({}, undefined)}
+          onPress={() => download.ask("등록된 원격 저장소에서 최신 스킬을 받아 버킷과 비교합니다.", () => void runCheck.run({}, undefined))}
         />
         {runCheck.running ? <Button styles={styles} variant="ghost" label="취소" onPress={runCheck.cancel} /> : null}
       </View>

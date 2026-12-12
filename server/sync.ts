@@ -8,9 +8,13 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { hostname } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { createPrivateRepo } from "./github.ts";
 import { bucketRoot, localDir } from "./paths.ts";
 
 const run = promisify(execFile);
+// Keep machine state out even with a custom .gitignore. A literal ".local/" prefix makes
+// git add reject the pathspec when the directory is already ignored.
+const bucketFiles = ["--", ".", ":(exclude,top,glob)[.]local/**"];
 
 export class GitError extends Error {
   readonly stderr: string;
@@ -78,7 +82,7 @@ export async function syncStatus(): Promise<SyncStatus> {
   if (!isRepo()) return { isRepo: false, changes: 0, lastSync };
   const current = await branch();
   const remote = await gitOk(["remote", "get-url", "origin"]);
-  const porcelain = (await gitOk(["status", "--porcelain"])) ?? "";
+  const porcelain = (await gitOk(["status", "--porcelain", ...bucketFiles])) ?? "";
   const log = await gitOk(["log", "-1", "--format=%h%x00%s%x00%cI"]);
   let ahead: number | undefined;
   let behind: number | undefined;
@@ -106,6 +110,58 @@ export async function setRemote(url: string): Promise<void> {
   await git(current ? ["remote", "set-url", "origin", url.trim()] : ["remote", "add", "origin", url.trim()]);
 }
 
+/** Only one client can change the bucket's origin, index or branch at a time. */
+let busy = false;
+export async function withGitLock<T>(work: () => Promise<T>): Promise<T> {
+  if (busy) throw new Error("버킷에서 다른 Git 작업이 진행 중입니다. 완료 후 다시 시도하세요.");
+  busy = true;
+  try {
+    return await work();
+  } finally {
+    busy = false;
+  }
+}
+
+export async function backupToGitHub(owner: string, name: string, create = createPrivateRepo): Promise<string> {
+  // Check Git before creating anything on GitHub. A failed creation must leave restore available.
+  await git(["--version"]);
+  if (isRepo()) {
+    if ((await git(["remote"])).split("\n").includes("origin")) throw new Error("이미 원격 저장소가 연결되어 있습니다.");
+    await git(["symbolic-ref", "--short", "HEAD"]);
+    const hasHead = await gitOk(["rev-parse", "--verify", "HEAD"]);
+    const tracked = await git(["ls-files", "--", ".local"]);
+    const committed = hasHead && (await git(["log", "--full-history", "-1", "--format=%H", "HEAD", "--", ".local"]));
+    if (tracked || committed) {
+      throw new Error("Git이 .local 파일을 추적했거나 커밋에 포함한 적이 있어 백업을 중단했습니다.");
+    }
+  }
+
+  const url = await create(owner, name);
+  let connected = false;
+  try {
+    if (!isRepo()) await git(["init", "-b", "main"]);
+    await git(["remote", "add", "origin", url]);
+    const fetchUrl = await git(["remote", "get-url", "--all", "origin"]);
+    const pushUrl = await git(["remote", "get-url", "--push", "--all", "origin"]);
+    if (fetchUrl !== url || pushUrl !== url) {
+      // Do not leave a rewritten destination available to a later manual sync.
+      await git(["remote", "remove", "origin"]);
+      throw new Error("Git 설정에 의해 원격 주소가 변경되어 연결을 취소했습니다.");
+    }
+    connected = true;
+    // Scope gh to this URL in this bucket. Never modify global credentials or store a token.
+    const helper = `credential.${url}.helper`;
+    await git(["config", "--local", "--add", helper, ""]);
+    await git(["config", "--local", "--add", helper, "!gh auth git-credential"]);
+    const result = await sync();
+    if (!result.pushed) throw new Error(result.message);
+    return url;
+  } catch (error) {
+    const next = connected ? "문제 해결 후 ‘지금 동기화’를 누르세요." : "원격 설정을 확인하세요.";
+    throw new Error(`저장소는 생성됐지만 백업을 완료하지 못했습니다. ${url} · ${next} ${(error as Error).message}`);
+  }
+}
+
 export interface SyncResult {
   ok: boolean;
   committed: boolean;
@@ -125,7 +181,7 @@ export async function sync(): Promise<SyncResult> {
   if (!(await gitOk(["remote", "get-url", "origin"]))) throw new Error("Set a Git remote first.");
   const current = await branch();
 
-  await git(["add", "-A"]);
+  await git(["add", "-A", ...bucketFiles]);
   const staged = await gitOk(["diff", "--cached", "--name-only"]);
   const hasHead = Boolean(await gitOk(["rev-parse", "--verify", "HEAD"]));
   let committed = false;
@@ -184,7 +240,7 @@ export async function resetToRemote(): Promise<{ backupBranch: string }> {
   const current = await branch();
   await git(["fetch", "origin"]);
   if (!(await gitOk(["rev-parse", "--verify", `origin/${current}`]))) throw new Error("The remote has no bucket yet.");
-  await git(["add", "-A"]);
+  await git(["add", "-A", ...bucketFiles]);
   if (await gitOk(["diff", "--cached", "--name-only"])) {
     await git([...(await identityArgs()), "commit", "-m", `Local changes before taking the remote (${hostname()})`]);
   }

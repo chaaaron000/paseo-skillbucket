@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { discoverPoll, discoverStart, importDiscard, sourcesLink, type DiscoverData } from "../shared/rpc.ts";
 import type { NameSet } from "../shared/types.ts";
+import { useDownloadConfirmation } from "./download-confirmation.tsx";
 import { Badge, Button, CheckMark, IconLine, ToneIcon, errorText, useRememberedSet, useRememberedValue, type Styles } from "./ui.tsx";
 import { formatElapsed, useJob } from "./use-job.ts";
 
@@ -41,6 +42,7 @@ export function DiscoverDialog({ styles, open, unsourced, onClose }: { styles: S
   const [found, setFound] = useRememberedValue<DiscoverData | null>("discover-found", null);
   const [chosen, setChosen] = useRememberedSet("discover-chosen");
   const [manual, setManual] = useState("");
+  const download = useDownloadConfirmation(styles);
 
   const discardStages = (stageIds: NameSet) => {
     for (const stageId of stageIds) void discard({ stageId }).catch(() => undefined);
@@ -117,7 +119,7 @@ export function DiscoverDialog({ styles, open, unsourced, onClose }: { styles: S
     <Modal title="출처 자동 찾기" open={open} onOpenChange={(value) => !value && onClose()}>
       <Modal.Content>
         <View style={{ gap: 12 }}>
-          {!found ? (
+          {download.prompt ?? (!found ? (
             <>
               <Text style={styles.text}>출처를 모르는 스킬 {unsourced.length}개의 원래 저장소를 찾습니다.</Text>
               <Text style={styles.muted}>
@@ -127,7 +129,8 @@ export function DiscoverDialog({ styles, open, unsourced, onClose }: { styles: S
               </Text>
               {status ?? (
                 <View style={styles.row}>
-                  <Button styles={styles} variant="primary" icon="Search" label="찾기 시작" onPress={() => void job.run({}, "search")} />
+                  <Button styles={styles} variant="primary" icon="Search" label="찾기 시작"
+                    onPress={() => download.ask("스킬 이름을 skills.sh에 전송하고 검색된 GitHub 저장소에서 스킬을 받습니다.", () => void job.run({}, "search"))} />
                 </View>
               )}
             </>
@@ -217,7 +220,9 @@ export function DiscoverDialog({ styles, open, unsourced, onClose }: { styles: S
                       label="여기서 찾기"
                       disabled={!manual.trim() || job.running}
                       onPress={() =>
-                        void job.run({ names: found.notFound, sources: manual.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean) }, "direct")
+                        download.ask(manual, () =>
+                          void job.run({ names: found.notFound, sources: manual.split(/[\s,]+/).map((value) => value.trim()).filter(Boolean) }, "direct")
+                        )
                       }
                     />
                   </View>
@@ -252,7 +257,7 @@ export function DiscoverDialog({ styles, open, unsourced, onClose }: { styles: S
                 연결해도 스킬 내용은 바뀌지 않습니다. 버전이 다른 것은 "업데이트"에서 새 버전으로 받을 수 있습니다.
               </Text>
             </>
-          )}
+          ))}
         </View>
       </Modal.Content>
     </Modal>
