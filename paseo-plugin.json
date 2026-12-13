@@ -3,6 +3,11 @@
   "name": "Skill Bucket",
   "description": "Collect agent skills in one bucket and deploy them to global or project skill folders",
   "media": ["assets/skill-bucket.png"],
+  "translations": {
+    "ko": {
+      "media": ["assets/deployment.ko.png"]
+    }
+  },
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
     "paseo": ">=0.17.4"

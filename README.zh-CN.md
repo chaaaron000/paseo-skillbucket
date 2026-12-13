@@ -5,6 +5,8 @@
 > **一次收集，随处部署。**
 > 一款 [Paseo](https://paseo.sh) 插件，将你所有的编程代理技能集中保存在统一仓库（`~/.skillbucket`）中，并以实时磁盘扫描校验的方式安全部署到全局或项目技能目录。
 
+![Paseo 中的 Skill Bucket，左侧为 10 个示例技能，右侧为各目录的部署状态（韩语界面）](assets/deployment.ko.png)
+
 ---
 
 ## 为什么选择 Skill Bucket？

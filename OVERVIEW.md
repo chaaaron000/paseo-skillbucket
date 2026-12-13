@@ -2,7 +2,7 @@ Skill Bucket keeps coding-agent skills in one folder and deploys them to global 
 
 ## How it works
 
-Open Skill Bucket to create a bucket in `~/.skillbucket` or restore one from Git. Choose a skill or group on the left and a deployment scope on the right. Each folder shows which agents read it and whether its contents match the bucket. The Skills panel in a workspace uses that project's scope.
+Open Skill Bucket to create a bucket in `~/.skillbucket` or restore one from Git. On the [deployment screen (Korean UI)](https://github.com/chaaaron000/paseo-skillbucket/blob/main/assets/deployment.ko.png), choose a skill or group on the left and a deployment scope on the right. Each folder shows which agents read it and whether its contents match the bucket. The Skills panel in a workspace uses that project's scope.
 
 The plugin can deploy a junction on Windows, a symlink on macOS or Linux, or a copy for tools that need real folders. Changes to the bucket appear immediately through links. Copies are compared with their last deployed hashes so you can spot local edits before refreshing them. New worktrees created in Paseo receive the project's saved deployments automatically.
 

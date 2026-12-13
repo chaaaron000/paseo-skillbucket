@@ -5,6 +5,8 @@
 > **한 번 모아 두고, 어디든 배포하세요.**
 > 모든 코딩 에이전트 스킬을 단일 버킷(`~/.skillbucket`)에 보관하고, 전역 또는 프로젝트별 스킬 폴더에 배포·관리하는 [Paseo](https://paseo.sh) 플러그인입니다.
 
+![Paseo의 Skill Bucket 화면. 왼쪽에는 예시 스킬 10개, 오른쪽에는 폴더별 배포 상태와 적용 대기 중인 변경 2개가 보입니다.](assets/deployment.ko.png)
+
 ---
 
 ## 왜 Skill Bucket인가요?

@@ -5,6 +5,8 @@
 > **Collect once. Deploy anywhere.**
 > A [Paseo](https://paseo.sh) plugin that stores all your coding-agent skills in one central bucket (`~/.skillbucket`) and deploys them to global or project skill folders with live disk verification.
 
+![Skill Bucket in Paseo with ten sample skills on the left and per-folder deployment status on the right (Korean UI)](assets/deployment.ko.png)
+
 ---
 
 ## Why Skill Bucket?
